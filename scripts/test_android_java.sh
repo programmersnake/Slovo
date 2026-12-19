@@ -4,17 +4,43 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-JAVA_BIN_DIR=""
-if [[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/javac" ]]; then
-  JAVA_BIN_DIR="$JAVA_HOME/bin"
-elif command -v javac >/dev/null 2>&1 && javac -version >/dev/null 2>&1; then
-  JAVA_BIN_DIR="$(dirname "$(command -v javac)")"
-elif [[ -x "/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/javac" ]]; then
-  JAVA_BIN_DIR="/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin"
-elif [[ -x "/Applications/IntelliJ IDEA.app/Contents/jbr/Contents/Home/bin/javac" ]]; then
-  JAVA_BIN_DIR="/Applications/IntelliJ IDEA.app/Contents/jbr/Contents/Home/bin"
-else
-  echo "❌ JDK not found. Install JDK 21+, Android Studio, or IntelliJ IDEA." >&2
+resolve_jdk21_bin() {
+  if [[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/javac" ]] && "$JAVA_HOME/bin/javac" --release 21 -version >/dev/null 2>&1; then
+    echo "$JAVA_HOME/bin"
+    return 0
+  fi
+  if command -v javac >/dev/null 2>&1 && javac --release 21 -version >/dev/null 2>&1; then
+    dirname "$(command -v javac)"
+    return 0
+  fi
+  if [[ -x "/usr/libexec/java_home" ]]; then
+    local detected
+    detected="$(/usr/libexec/java_home -v 21+ 2>/dev/null || true)"
+    if [[ -n "$detected" && -x "$detected/bin/javac" ]] && "$detected/bin/javac" --release 21 -version >/dev/null 2>&1; then
+      echo "$detected/bin"
+      return 0
+    fi
+  fi
+  local candidate
+  for candidate in \
+    "$HOME"/Library/Java/JavaVirtualMachines/*/Contents/Home \
+    /Library/Java/JavaVirtualMachines/*/Contents/Home \
+    /opt/homebrew/opt/openjdk*/libexec/openjdk.jdk/Contents/Home \
+    /usr/local/opt/openjdk*/libexec/openjdk.jdk/Contents/Home \
+    "$HOME/Applications/"*.app/Contents/jbr/Contents/Home \
+    "/Applications/"*.app/Contents/jbr/Contents/Home \
+    /usr/lib/jvm/*; do
+    if [[ -d "$candidate" && -x "$candidate/bin/javac" ]] && "$candidate/bin/javac" --release 21 -version >/dev/null 2>&1; then
+      echo "$candidate/bin"
+      return 0
+    fi
+  done
+  return 1
+}
+
+JAVA_BIN_DIR="$(resolve_jdk21_bin || true)"
+if [[ -z "$JAVA_BIN_DIR" ]]; then
+  echo "❌ JDK 21+ not found. Set JAVA_HOME or ensure javac 21+ is on PATH." >&2
   exit 1
 fi
 
@@ -22,7 +48,7 @@ OUT_DIR="/tmp/slovo-android-java-tests"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
-echo "▶ Compiling pure-Java Android engine with --release 21 ($JAVA_BIN_DIR)..."
+echo "▶ Compiling pure-Java Android engine (--release 21)..."
 "$JAVA_BIN_DIR/javac" --release 21 -encoding UTF-8 -d "$OUT_DIR" \
   android/app/src/main/java/com/slovo/app/SlovoJson.java \
   android/app/src/main/java/com/slovo/app/SlovoStorageEngine.java \

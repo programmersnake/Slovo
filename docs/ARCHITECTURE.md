@@ -94,6 +94,7 @@ flowchart LR
 | [ios-scriptable/Slovo.js](../ios-scriptable/Slovo.js) | Generated self-contained Scriptable script (do not edit directly; regenerate via `sync_mobile_ui.py`). |
 | [scripts/sync_mobile_ui.py](../scripts/sync_mobile_ui.py) | Bundles `mobile-web/index.html` into `Slovo.js` and `android/app/src/main/assets/index.html` (supports `--check`). |
 | [scripts/build_app.sh](../scripts/build_app.sh) | Runs `sync_mobile_ui.py`, compiles release binary, bundles `Slovo.js` & generated icon, signs and verifies `dist/Slovo.app`. |
+| [scripts/build_apk.sh](../scripts/build_apk.sh) | Syncs shared mobile UI, manages local release signing config if absent, and builds `dist/Slovo.apk` via Gradle `assembleRelease`. |
 | [scripts/run_tests.sh](../scripts/run_tests.sh) | Runs mobile UI sync check, Swift + `JavaScriptCore` tests, and Android pure-Java engine tests. |
 | [scripts/test_android_java.sh](../scripts/test_android_java.sh) | Compiles the Android pure-Java storage engine with `javac --release 21` and runs `SlovoStorageEngineTest`. |
 | [scripts/generate_icon.swift](../scripts/generate_icon.swift) | Pure `CoreGraphics` + `ImageIO` binary `.icns` generator (no `iconutil` or `sips`). |

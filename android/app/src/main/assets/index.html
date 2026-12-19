@@ -1126,10 +1126,12 @@
     }).join("");
   }
 
-  function findDuplicate(term, lang) {
+  function findDuplicate(term, lang, excludeId) {
     const n = normalizeText(term);
     if (!n) return null;
+    const skip = excludeId ? String(excludeId) : "";
     return state.cards.find(function(c) {
+      if (skip && String(c.id) === skip) return false;
       return c.language === lang && normalizeText(c.term) === n;
     }) || null;
   }
@@ -1159,17 +1161,21 @@
         return '<button class="chip" onclick="pickAltIdx(' + idx + ')">' + esc(alt) + '</button>';
       }).join("");
     }
+    const dup = findDuplicate(state.addTerm, state.addLang);
     const dupWrap = document.getElementById("dupWarning");
     if (dupWrap) {
-      const dup = findDuplicate(state.addTerm, state.addLang);
-      dupWrap.innerHTML = dup ? '<div class="warn-box">Вже є у словнику: ' + esc(dup.term) + ' — ' + esc(dup.translationUA) + '</div>' : "";
+      dupWrap.innerHTML = dup ? '<div class="warn-box">Таке слово вже є у словнику: ' + esc(dup.term) + ' — ' + esc(dup.translationUA) + '</div>' : "";
     }
     const saveBtn = document.getElementById("addSaveBtn");
-    if (saveBtn) saveBtn.disabled = !state.addTerm.trim() || !state.addUA.trim();
+    if (saveBtn) {
+      saveBtn.disabled = !state.addTerm.trim() || !state.addUA.trim() || !!dup;
+      saveBtn.textContent = dup ? "Слово вже є у словнику" : "Зберегти в словник";
+    }
   }
 
   function renderAddTab() {
     const cfg = langCfg(state.addLang);
+    const initDup = findDuplicate(state.addTerm, state.addLang);
     const langBtns = LANG_KEYS.map(function(k) {
       const c = langCfg(k);
       return '<button class="pill' + (state.addLang === c.code ? " active" : "") + '" onclick="setAddLang(\'' + c.code + '\')">' + c.flag + ' ' + c.title + '</button>';
@@ -1183,7 +1189,7 @@
       '<label class="field-label"><span>Слово або фраза</span><span id="trStatus" class="muted"></span></label>' +
       '<input id="addTerm" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" placeholder="Наприклад, l\'écureuil або ubiquitous" value="' + esc(state.addTerm) + '" oninput="onAddTermInput(this.value)">' +
       '<div id="addAccentWrap" class="accent-bar" style="display:' + (cfg.diacritics.length > 0 ? "flex" : "none") + '">' + accentsHTML + '</div>' +
-      '<div id="dupWarning"></div>' +
+      '<div id="dupWarning">' + (initDup ? '<div class="warn-box">Таке слово вже є у словнику: ' + esc(initDup.term) + ' — ' + esc(initDup.translationUA) + '</div>' : '') + '</div>' +
       '<label class="field-label"><span>🇺🇦 Переклад українською</span><button type="button" class="btn btn-secondary btn-sm" onclick="triggerTranslateNow(true)">Автопереклад</button></label>' +
       '<input id="addUA" type="text" placeholder="Автоматично або вручну" value="' + esc(state.addUA) + '" oninput="onAddUAInput(this.value)">' +
       '<div id="altChips" class="chips"></div>' +
@@ -1203,7 +1209,7 @@
         : '') +
       '</div>' +
       '<div style="margin-top:14px">' +
-      '<button id="addSaveBtn" class="btn btn-primary btn-block" onclick="saveNewCard()" ' + (!state.addTerm.trim() || !state.addUA.trim() ? "disabled" : "") + '>Зберегти в словник</button>' +
+      '<button id="addSaveBtn" class="btn btn-primary btn-block" onclick="saveNewCard()" ' + (!state.addTerm.trim() || !state.addUA.trim() || !!initDup ? "disabled" : "") + '>' + (initDup ? "Слово вже є у словнику" : "Зберегти в словник") + '</button>' +
       '</div>' +
       '</div>';
   }
@@ -1597,7 +1603,8 @@
       '<div class="modal-sheet">' +
       '<div class="row-between" style="margin-bottom:10px"><strong>Редагувати слово</strong><button class="btn btn-secondary btn-sm" onclick="closeModal()">Закрити</button></div>' +
       '<label class="field-label"><span>Слово</span></label>' +
-      '<input id="edTerm" type="text" value="' + esc(card.term) + '">' +
+      '<input id="edTerm" type="text" value="' + esc(card.term) + '" oninput="onEditTermInput(this.value)">' +
+      '<div id="edDupWarning"></div>' +
       '<label class="field-label"><span>🇺🇦 Переклад</span></label>' +
       '<input id="edUA" type="text" value="' + esc(card.translationUA) + '">' +
       '<label class="field-label"><span>🇬🇧 Підказка (для FR)</span></label>' +
@@ -1612,7 +1619,7 @@
       '<div style="display:flex;gap:8px;margin-top:14px">' +
       '<button class="btn btn-danger" onclick="deleteCardById(\'' + sid + '\')">Видалити</button>' +
       '<button class="btn btn-secondary" onclick="resetCardProgress(\'' + sid + '\')">Скинути</button>' +
-      '<button class="btn btn-primary" style="flex:1" onclick="saveEditCard(\'' + sid + '\')">Зберегти</button>' +
+      '<button id="edSaveBtn" class="btn btn-primary" style="flex:1" onclick="saveEditCard(\'' + sid + '\')">Зберегти</button>' +
       '</div></div></div>';
   }
 
@@ -1676,12 +1683,24 @@
   window.toggleEditTagIdx = function(idx) {
     const tag = availableTagOptions()[idx];
     if (!tag) return;
+    const termEl = document.getElementById("edTerm");
+    const uaEl = document.getElementById("edUA");
+    const enEl = document.getElementById("edEN");
+    const exEl = document.getElementById("edEx");
     const customEl = document.getElementById("edCustomTags");
+    const savedTerm = termEl ? termEl.value : null;
+    const savedUA = uaEl ? uaEl.value : null;
+    const savedEN = enEl ? enEl.value : null;
+    const savedEx = exEl ? exEl.value : null;
     if (customEl) state.editCustomTag = customEl.value;
     const pos = state.editTags.indexOf(tag);
     if (pos === -1) state.editTags.push(tag);
     else state.editTags.splice(pos, 1);
     renderModal();
+    if (savedTerm !== null) { const el = document.getElementById("edTerm"); if (el) el.value = savedTerm; window.onEditTermInput(savedTerm); }
+    if (savedUA !== null) { const el = document.getElementById("edUA"); if (el) el.value = savedUA; }
+    if (savedEN !== null) { const el = document.getElementById("edEN"); if (el) el.value = savedEN; }
+    if (savedEx !== null) { const el = document.getElementById("edEx"); if (el) el.value = savedEx; }
   };
   window.onEditCustomTagInput = function(val) {
     state.editCustomTag = val;
@@ -1729,8 +1748,12 @@
   window.onAddUAInput = function(val) {
     state.addUA = val;
     state.addUserEditedUA = !!val.trim();
+    const dup = findDuplicate(state.addTerm, state.addLang);
     const saveBtn = document.getElementById("addSaveBtn");
-    if (saveBtn) saveBtn.disabled = !state.addTerm.trim() || !state.addUA.trim();
+    if (saveBtn) {
+      saveBtn.disabled = !state.addTerm.trim() || !state.addUA.trim() || !!dup;
+      saveBtn.textContent = dup ? "Слово вже є у словнику" : "Зберегти в словник";
+    }
   };
   window.onAddENInput = function(val) {
     state.addEN = val;
@@ -1814,6 +1837,12 @@
     const ex = toNFC(state.addEx).trim();
     const finalTags = normalizeTags(state.addTags.concat(parseTagsInput(state.addCustomTag)));
     if (!term || !ua) return;
+    const dup = findDuplicate(term, state.addLang);
+    if (dup) {
+      renderAddDynamicFields();
+      toast("Таке слово вже є у словнику");
+      return;
+    }
     const now = new Date().toISOString();
     const card = {
       id: genUUID(),
@@ -2032,6 +2061,17 @@
     state.editCustomTag = "";
     renderModal();
   };
+  window.onEditTermInput = function(val) {
+    const card = state.editingId ? findCard(state.editingId) : null;
+    if (!card) return;
+    const dup = findDuplicate(val, card.language, card.id);
+    const wrap = document.getElementById("edDupWarning");
+    if (wrap) {
+      wrap.innerHTML = dup ? '<div class="warn-box">Таке слово вже є у словнику: ' + esc(dup.term) + ' — ' + esc(dup.translationUA) + '</div>' : "";
+    }
+    const btn = document.getElementById("edSaveBtn");
+    if (btn) btn.disabled = !toNFC(val).trim() || !!dup;
+  };
   window.saveEditCard = function(id) {
     const idx = state.cards.findIndex(function(c) { return String(c.id) === String(id); });
     if (idx === -1) return;
@@ -2042,6 +2082,12 @@
     const tagEl = document.getElementById("edCustomTags");
     const finalTags = normalizeTags(state.editTags.concat(parseTagsInput(tagEl ? tagEl.value : state.editCustomTag)));
     if (!term || !ua) return;
+    const dup = findDuplicate(term, state.cards[idx].language, id);
+    if (dup) {
+      window.onEditTermInput(term);
+      toast("Таке слово вже є у словнику");
+      return;
+    }
     const updated = Object.assign({}, state.cards[idx], {
       term: term,
       translationUA: ua,

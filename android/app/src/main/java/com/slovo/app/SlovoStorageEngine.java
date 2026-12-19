@@ -27,7 +27,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Pure Java 11 local storage engine for Android (zero Android SDK imports for easy JVM testing).
+ * Pure Java local storage engine for Android (zero Android SDK imports for easy JVM testing).
  * Keeps a single words.json plus up to 5 rolling daily snapshots in backups/.
  */
 public final class SlovoStorageEngine {
@@ -174,12 +174,14 @@ public final class SlovoStorageEngine {
         }
 
         Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
+        Map<String, String> termKeyToId = new LinkedHashMap<>();
         for (Object item : asList(local.get("cards"))) {
             Map<String, Object> card = normalizeCard(asMap(item));
             if (card == null) continue;
             String id = asString(card.get("id"), "");
             if (!deletedSet.contains(id)) {
                 byId.put(id, card);
+                termKeyToId.put(duplicateKey(asString(card.get("term"), ""), asString(card.get("language"), "fr")), id);
             }
         }
 
@@ -190,15 +192,24 @@ public final class SlovoStorageEngine {
             String id = asString(remote.get("id"), "");
             if (deletedSet.contains(id)) continue;
 
+            String termKey = duplicateKey(asString(remote.get("term"), ""), asString(remote.get("language"), "fr"));
             Map<String, Object> existing = byId.get(id);
+            String targetId = id;
+            if (existing == null && termKeyToId.containsKey(termKey)) {
+                targetId = termKeyToId.get(termKey);
+                existing = byId.get(targetId);
+            }
             if (existing == null) {
                 byId.put(id, remote);
+                termKeyToId.put(termKey, id);
                 changedCount++;
             } else {
                 Instant remoteTime = parseInstantSafe(asString(remote.get("updatedAt"), ""));
                 Instant localTime = parseInstantSafe(asString(existing.get("updatedAt"), ""));
                 if (remoteTime.isAfter(localTime)) {
-                    byId.put(id, remote);
+                    remote.put("id", targetId);
+                    byId.put(targetId, remote);
+                    termKeyToId.put(termKey, targetId);
                     changedCount++;
                 }
             }
@@ -431,9 +442,12 @@ public final class SlovoStorageEngine {
         Map<String, Object> result = emptyPayload();
         if (parsed instanceof List) {
             List<Map<String, Object>> normalizedCards = new ArrayList<>();
+            Set<String> seenKeys = new HashSet<>();
             for (Object item : (List<?>) parsed) {
                 Map<String, Object> c = normalizeCard(asMap(item));
-                if (c != null) normalizedCards.add(c);
+                if (c != null && seenKeys.add(duplicateKey(asString(c.get("term"), ""), asString(c.get("language"), "fr")))) {
+                    normalizedCards.add(c);
+                }
             }
             result.put("cards", normalizedCards);
             return result;
@@ -443,9 +457,12 @@ public final class SlovoStorageEngine {
             throw new IllegalArgumentException("Очікувався JSON-об'єкт або масив карток");
         }
         List<Map<String, Object>> normalizedCards = new ArrayList<>();
+        Set<String> seenKeys = new HashSet<>();
         for (Object item : asList(obj.get("cards"))) {
             Map<String, Object> c = normalizeCard(asMap(item));
-            if (c != null) normalizedCards.add(c);
+            if (c != null && seenKeys.add(duplicateKey(asString(c.get("term"), ""), asString(c.get("language"), "fr")))) {
+                normalizedCards.add(c);
+            }
         }
         result.put("cards", normalizedCards);
         result.put("deletedCardIDs", new ArrayList<>(asList(obj.get("deletedCardIDs"))));

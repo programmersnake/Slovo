@@ -16,6 +16,7 @@ public final class SlovoStorageEngineTest {
         testJsonRoundTrip();
         testStorageTagsNfcAndRollingBackups();
         testJsonMergeAndLegacyArray();
+        testDuplicateWordDeduplication();
         testAnkiTsvRoundTrip();
         System.out.println("ALL ANDROID JAVA TESTS PASSED");
     }
@@ -121,6 +122,36 @@ public final class SlovoStorageEngineTest {
             assertEqual(1, res2.changedCount, "Legacy array should import 1 card");
             assertEqual(3, ((List<?>) res2.mergedPayload.get("cards")).size(), "Total cards should be 3");
             System.out.println("✓ Non-destructive JSON LWW merge & legacy array import passed");
+        } finally {
+            deleteRecursive(dir);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void testDuplicateWordDeduplication() throws Exception {
+        File dir = Files.createTempDirectory("slovo-android-test-dup-").toFile();
+        try {
+            SlovoStorageEngine engine = new SlovoStorageEngine(dir);
+            String payloadWithDuplicates = "{"
+                    + "\"cards\":["
+                    + "{\"id\":\"E1\",\"term\":\"happy\",\"translationUA\":\"щасливий\",\"language\":\"en\",\"createdAt\":\"2026-12-10T10:00:00Z\",\"updatedAt\":\"2026-12-10T10:00:00Z\"},"
+                    + "{\"id\":\"E2\",\"term\":\"  HAPPY \",\"translationUA\":\"радісний\",\"language\":\"en\",\"createdAt\":\"2026-12-11T10:00:00Z\",\"updatedAt\":\"2026-12-11T10:00:00Z\"},"
+                    + "{\"id\":\"F1\",\"term\":\"happy\",\"translationUA\":\"щасливий (FR)\",\"language\":\"fr\",\"createdAt\":\"2026-12-12T10:00:00Z\",\"updatedAt\":\"2026-12-12T10:00:00Z\"}"
+                    + "]}";
+            assertTrue(engine.saveFromUiJson(payloadWithDuplicates), "Save with duplicates must succeed");
+            Map<String, Object> loaded = (Map<String, Object>) SlovoJson.parse(engine.readDatabaseJson());
+            List<Object> cards = (List<Object>) loaded.get("cards");
+            assertEqual(2, cards.size(), "Duplicate EN term must be deduplicated while keeping FR term separate");
+
+            // Importing a newer card with a different UUID but same normalized term+language must merge in place
+            String incomingSameTerm = "{"
+                    + "\"cards\":["
+                    + "{\"id\":\"E99\",\"term\":\"Happy\",\"translationUA\":\"щасливий, радісний\",\"language\":\"en\",\"createdAt\":\"2026-12-15T10:00:00Z\",\"updatedAt\":\"2026-12-15T10:00:00Z\"}"
+                    + "]}";
+            SlovoStorageEngine.ImportResult merged = engine.importContent(incomingSameTerm, "words.json");
+            List<Object> afterMerge = (List<Object>) merged.mergedPayload.get("cards");
+            assertEqual(2, afterMerge.size(), "Importing same normalized term+language with new UUID must not create duplicate");
+            System.out.println("✓ Duplicate word deduplication tests passed");
         } finally {
             deleteRecursive(dir);
         }

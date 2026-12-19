@@ -7,13 +7,41 @@ cd "$ROOT_DIR"
 export TMPDIR=/tmp
 export CLANG_MODULE_CACHE_PATH=/tmp/clang-module-cache
 
-SDK_PATH="/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk"
-if [[ ! -d "$SDK_PATH" ]]; then
-  SDK_PATH="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null || echo "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk")"
-fi
+resolve_macos_sdk() {
+  local candidates=()
+  if [[ -n "${SDKROOT:-}" && -d "${SDKROOT}" ]]; then
+    candidates+=("${SDKROOT}")
+  fi
+  local default_sdk
+  default_sdk="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)"
+  if [[ -n "$default_sdk" && -d "$default_sdk" ]]; then
+    candidates+=("$default_sdk")
+    local sdk_parent
+    sdk_parent="$(dirname "$default_sdk")"
+    while IFS= read -r ver_sdk; do
+      [[ -n "$ver_sdk" ]] && candidates+=("$ver_sdk")
+    done < <(ls -d "$sdk_parent"/MacOSX[0-9]*.sdk 2>/dev/null | sort -rV)
+  fi
+  for sdk in "${candidates[@]}"; do
+    if swiftc -sdk "$sdk" -module-cache-path /tmp/swift-module-cache -typecheck - >/dev/null 2>&1 <<'EOF'
+import SwiftUI
+struct _SlovoSDKProbe: View {
+    @State private var ok = false
+    var body: some View { EmptyView() }
+}
+EOF
+    then
+      echo "$sdk"
+      return 0
+    fi
+  done
+  [[ -n "$default_sdk" ]] && echo "$default_sdk" || echo "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
+}
+
+SDK_PATH="$(resolve_macos_sdk)"
 export SDKROOT="$SDK_PATH"
 
-echo "▶ Building Slovo (release) using $SDK_PATH..."
+echo "▶ Building Slovo (release)..."
 swift build \
   -c release \
   --disable-sandbox \
@@ -62,7 +90,7 @@ echo "▶ Copying Scriptable companion script..."
 cp "$ROOT_DIR/ios-scriptable/Slovo.js" "$RESOURCES_DIR/Slovo.js"
 
 echo "▶ Generating AppIcon.icns..."
-swift -sdk "$SDK_PATH" -module-cache-path /tmp/swift-module-cache "$ROOT_DIR/scripts/generate_icon.swift" "$RESOURCES_DIR/AppIcon.icns"
+swift -sdk "$SDK_PATH" -module-cache-path /tmp/swift-module-cache "$ROOT_DIR/scripts/generate_icon.swift" "dist/Slovo.app/Contents/Resources/AppIcon.icns"
 
 cat > "$CONTENTS_DIR/Info.plist" << 'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -105,8 +133,8 @@ echo "▶ Signing Slovo.app..."
 codesign --force --deep --sign - "$APP_DIR"
 
 echo "▶ Verifying bundle..."
-file "$MACOS_DIR/Slovo"
-plutil -lint "$CONTENTS_DIR/Info.plist"
-codesign --verify --deep --strict "$APP_DIR"
+file "dist/Slovo.app/Contents/MacOS/Slovo"
+plutil -lint "dist/Slovo.app/Contents/Info.plist"
+codesign --verify --deep --strict "dist/Slovo.app"
 
-echo "✅ Built and verified: $APP_DIR"
+echo "✅ Built and verified: dist/Slovo.app"

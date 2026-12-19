@@ -515,6 +515,34 @@ func runAllTests() async {
         print("✓ Portable JSON export/import tests passed")
     }
 
+    // 7d. Duplicate word prevention tests (same language blocked, different language allowed, rename blocked)
+    do {
+        let dupDir = FileManager.default.temporaryDirectory.appendingPathComponent("SlovoTests-Dup-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dupDir) }
+
+        let dupStore = WordStore(directoryURL: dupDir)
+        let first = dupStore.addCard(term: "happy", translationUA: "щасливий", language: .english)
+        let duplicateAttempt = dupStore.addCard(term: "  Happy ", translationUA: "радісний", language: .english)
+        assertEqual(dupStore.cards.count, 1, "Duplicate term in same language must not be added")
+        assertEqual(duplicateAttempt.id, first.id, "addCard must return existing card on duplicate")
+        assertEqual(dupStore.cards[0].translationUA, "щасливий", "Existing card must remain unchanged")
+
+        _ = dupStore.addCard(term: "happy", translationUA: "щасливий (FR)", language: .french)
+        assertEqual(dupStore.cards.count, 2, "Same term in a different language must be allowed")
+
+        var joyful = dupStore.addCard(term: "joyful", translationUA: "радісний", language: .english)
+        assertEqual(dupStore.cards.count, 3)
+        joyful.term = "HAPPY"
+        assertTrue(!dupStore.updateCard(joyful), "Renaming a card to an existing term in the same language must return false")
+        assertEqual(dupStore.cards.first(where: { $0.id == joyful.id })?.term, "joyful", "Rejected rename must preserve original term")
+
+        var updatedFirst = first
+        updatedFirst.translationUA = "щасливий, радісний"
+        assertTrue(dupStore.updateCard(updatedFirst), "Updating a card's own translation must return true")
+        assertEqual(dupStore.cards.first(where: { $0.id == first.id })?.translationUA, "щасливий, радісний")
+        print("✓ Duplicate word prevention tests passed")
+    }
+
     // 8. Scriptable iPhone script (ios-scriptable/Slovo.js) syntax & quote-safety tests via JavaScriptCore
     do {
         let scriptURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
@@ -708,6 +736,26 @@ func runAllTests() async {
           if (!resultHTML.includes("Точний збіг") && !resultHTML.includes("Спробуй ще раз")) {
             errors.push("Spelling check did not render feedback banner after onSpellInput + checkSpellAnswer");
           }
+          // Verify duplicate word blocking in Add tab
+          var beforeCount = JSON.parse(window.__exportPayloadJSON()).cards.length;
+          window.switchTab("add");
+          window.setAddLang("fr");
+          var termEl = document.getElementById("addTerm");
+          var uaEl = document.getElementById("addUA");
+          termEl.value = "  UN CROISSANT ";
+          uaEl.value = "круасан";
+          window.onAddTermInput(termEl.value);
+          window.onAddUAInput(uaEl.value);
+          if (!document.getElementById("dupWarning").innerHTML.includes("Таке слово вже є у словнику")) {
+            errors.push("Duplicate warning missing in Add tab for existing FR word");
+          }
+          if (!document.getElementById("addSaveBtn").disabled) {
+            errors.push("Save button must be disabled for duplicate word");
+          }
+          window.saveNewCard();
+          if (JSON.parse(window.__exportPayloadJSON()).cards.length !== beforeCount) {
+            errors.push("saveNewCard must not add duplicate word");
+          }
           return JSON.stringify(errors);
         })();
         """#
@@ -778,6 +826,28 @@ func runAllTests() async {
           }
           if (typeof window.__flushPendingSave !== "function" || typeof window.__closeModalIfOpen !== "function") {
             errors.push("Android lifecycle window hooks missing");
+          }
+          if (typeof window.onEditTermInput !== "function") {
+            errors.push("onEditTermInput handler missing");
+          }
+          // Verify duplicate blocking on Android UI
+          window.switchTab("add");
+          window.setAddLang("fr");
+          var tEl = document.getElementById("addTerm");
+          var uEl = document.getElementById("addUA");
+          tEl.value = "  BONJOUR ";
+          uEl.value = "привіт";
+          window.onAddTermInput(tEl.value);
+          window.onAddUAInput(uEl.value);
+          if (!document.getElementById("dupWarning").innerHTML.includes("Таке слово вже є у словнику")) {
+            errors.push("Android duplicate warning missing for existing FR word");
+          }
+          if (!document.getElementById("addSaveBtn").disabled) {
+            errors.push("Android save button must be disabled for duplicate word");
+          }
+          window.saveNewCard();
+          if (JSON.parse(window.__exportPayloadJSON()).cards.length !== 1) {
+            errors.push("Android saveNewCard must not add duplicate word");
           }
           return JSON.stringify(errors);
         })();

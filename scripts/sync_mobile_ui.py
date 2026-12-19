@@ -17,9 +17,9 @@ def build_outputs():
     html = SRC_HTML.read_text(encoding="utf-8")
     launcher = LAUNCHER_JS.read_text(encoding="utf-8")
     if PLACEHOLDER not in launcher:
-        raise RuntimeError(f"Placeholder {PLACEHOLDER!r} not found in {LAUNCHER_JS}")
+        raise RuntimeError(f"Placeholder {PLACEHOLDER!r} not found in {LAUNCHER_JS.relative_to(ROOT)}")
     if "/*__SLOVO_BOOT__*/" not in html:
-        raise RuntimeError(f"Boot marker /*__SLOVO_BOOT__*/ not found in {SRC_HTML}")
+        raise RuntimeError(f"Boot marker /*__SLOVO_BOOT__*/ not found in {SRC_HTML.relative_to(ROOT)}")
 
     html_json = json.dumps(html, ensure_ascii=False)
     scriptable_js = launcher.replace(PLACEHOLDER, html_json, 1)
@@ -33,10 +33,10 @@ def main():
     if check_only:
         ok = True
         if not OUT_SCRIPTABLE_JS.exists() or OUT_SCRIPTABLE_JS.read_text(encoding="utf-8") != scriptable_js:
-            print(f"OUT OF SYNC: {OUT_SCRIPTABLE_JS}", file=sys.stderr)
+            print(f"OUT OF SYNC: {OUT_SCRIPTABLE_JS.relative_to(ROOT)}", file=sys.stderr)
             ok = False
         if not OUT_ANDROID_HTML.exists() or OUT_ANDROID_HTML.read_text(encoding="utf-8") != html:
-            print(f"OUT OF SYNC: {OUT_ANDROID_HTML}", file=sys.stderr)
+            print(f"OUT OF SYNC: {OUT_ANDROID_HTML.relative_to(ROOT)}", file=sys.stderr)
             ok = False
         if ok:
             print("Mobile UI outputs are in sync.")
@@ -47,7 +47,7 @@ def main():
     OUT_ANDROID_HTML.parent.mkdir(parents=True, exist_ok=True)
     OUT_SCRIPTABLE_JS.write_text(scriptable_js, encoding="utf-8")
     OUT_ANDROID_HTML.write_text(html, encoding="utf-8")
-    print(f"Synced:\n  - {OUT_SCRIPTABLE_JS}\n  - {OUT_ANDROID_HTML}")
+    print(f"Synced:\n  - {OUT_SCRIPTABLE_JS.relative_to(ROOT)}\n  - {OUT_ANDROID_HTML.relative_to(ROOT)}")
     return 0
 
 

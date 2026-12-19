@@ -11,6 +11,7 @@ A lightweight, local-only Android app written in **pure Java 21 + Android SDK** 
 | [SlovoJson.java](../android/app/src/main/java/com/slovo/app/SlovoJson.java) | Minimal, dependency-free RFC-8259 JSON parser and deterministic pretty-serializer. |
 | [assets/index.html](../android/app/src/main/assets/index.html) | Generated copy of [mobile-web/index.html](../mobile-web/index.html). Do not edit directly — run `python3 scripts/sync_mobile_ui.py`. |
 | [AndroidManifest.xml](../android/app/src/main/AndroidManifest.xml) | Declares `INTERNET` (for on-demand translation) and `<queries>` for `TTS_SERVICE` (required on Android 11+ for package visibility). |
+| `res/mipmap-anydpi-v26/ic_launcher*.xml`, `res/drawable/ic_launcher*.xml` | Adaptive, round, legacy vector, and Material You monochrome launcher icons (unified Flashcard Deck design). |
 | [SlovoStorageEngineTest.java](../android/app/src/test/java/com/slovo/app/SlovoStorageEngineTest.java) | Standalone JVM tests covering JSON round-trip, `NFC`, tags, 5-day rolling backups, LWW merge, legacy array import, and TSV round-trip. |
 
 ## `SlovoAndroid` WebView Bridge
@@ -43,16 +44,36 @@ python3 scripts/sync_mobile_ui.py
 bash scripts/test_android_java.sh
 ```
 
+## Local Storage & Clean Uninstall
+
+Android stores `words.json` and `backups/` in app-private internal storage (`Context.getFilesDir()`) instead of a persistent external folder:
+
+- **Clean uninstall:** Android automatically removes `getFilesDir()` completely when the app is uninstalled, leaving no orphaned files or folders behind (whereas external folders chosen via SAF persist indefinitely after uninstall).
+- **Reliable atomic writes:** direct `File` access avoids SAF `DocumentFile` overhead and expiring URI permissions.
+- **Portable backups:** use the one-tap SAF **Import / Export** buttons in the **Dictionary** tab (`words.json` or `.tsv`) whenever transferring or backing up data outside the app.
+
 ## Building the APK
 
-- **Requirements:** Gradle `8.13` (wrapper), AGP `8.9.1`, `compileSdk 36`, and **Gradle JVM 17–21** (Java 21 is recommended; newer JDKs such as 25/27 are not yet supported by Gradle 8.x / AGP).
+- **Requirements:** Gradle `8.13`, AGP `8.9.1`, `compileSdk 36`, and **JDK 17 or 21 (Java 21 LTS recommended)**.
 
-1. Open the [`android/`](../android/) directory in **Android Studio** (or **IntelliJ IDEA** with the Android plugin).
-2. Wait for Gradle sync (there are zero third-party dependencies).
-3. Connect a device with USB debugging enabled and click **Run**, or choose **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
+**One command (recommended):**
+
+```bash
+bash scripts/build_apk.sh   # → dist/Slovo.apk (signed, installable)
+```
+
+The script syncs the shared UI, uses `JAVA_HOME` (or `java` on `PATH`), the Android SDK from `android/local.properties` (or `ANDROID_HOME` / `ANDROID_SDK_ROOT`), and Gradle (wrapper, system install, or a cached wrapper distribution), then runs `assembleRelease`.
+
+**From the IDE:** open [`android/`](../android/) in Android Studio or any Gradle-compatible IDE with the Android plugin, wait for Gradle sync, then click **Run** with a USB-debugging device connected, or run the `assembleRelease` Gradle task.
+
+Install by copying `dist/Slovo.apk` to the phone and opening it (allow "Install unknown apps" for the file manager / messenger once).
 
 > Download offline voice packs for French and English in Android TTS settings so audio spelling dictation works offline.
 
 ## Release Signing Safety
+
+On first run, `scripts/build_apk.sh` generates a private key `android/slovo-release.jks` and `android/keystore.properties` (random password). [app/build.gradle](../android/app/build.gradle) uses them for release builds, or falls back to the local debug key if they are absent.
+
+> Back up both files outside the repo. Android only accepts updates signed with the same key; losing it means uninstalling the app (export `words.json` first).
 
 Do **not** commit `local.properties`, `.jks` / `.keystore` files, `keystore.properties`, or `.apk` / `.aab` artifacts. All of these are already ignored in [`.gitignore`](../.gitignore).

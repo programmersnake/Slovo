@@ -31,6 +31,7 @@ struct QuickAddView: View {
     @State private var customTagInput: String = ""
     @State private var showTagsField: Bool = false
     @State private var savedToast: String?
+    @State private var duplicateToast: String?
     @State private var translateTask: Task<Void, Never>?
 
     @FocusState private var focusedField: FocusField?
@@ -47,7 +48,8 @@ struct QuickAddView: View {
 
     private var canSave: Bool {
         !term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        !translationUA.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !translationUA.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        duplicateCard == nil
     }
 
     var body: some View {
@@ -103,7 +105,15 @@ struct QuickAddView: View {
 
             Spacer()
 
-            if let toast = savedToast {
+            if let warn = duplicateToast {
+                Text(warn)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(.orange.opacity(0.15), in: Capsule())
+                    .transition(.opacity)
+            } else if let toast = savedToast {
                 Text(toast)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.green)
@@ -156,6 +166,7 @@ struct QuickAddView: View {
             .font(.system(size: 18, weight: .medium))
             .focused($focusedField, equals: .term)
             .onSubmit {
+                if notifyDuplicateIfPresent() { return }
                 if canSave {
                     saveWord(keepOpen: false)
                 } else {
@@ -198,16 +209,11 @@ struct QuickAddView: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
                 .font(.caption)
-            Text("Вже у словнику: «\(existing.translationUA)»")
+            Text("Таке слово вже є у словнику (\(selectedLanguage.shortCode)): «\(existing.term)» — \(existing.translationUA)")
                 .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Spacer()
-            Button("Оновити") {
-                updateExistingCard(existing)
-            }
-            .font(.caption.weight(.semibold))
-            .buttonStyle(.link)
+                .foregroundStyle(.orange)
+                .lineLimit(2)
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -231,6 +237,7 @@ struct QuickAddView: View {
                 .font(.system(size: 14))
                 .focused($focusedField, equals: .translationUA)
                 .onSubmit {
+                    if notifyDuplicateIfPresent() { return }
                     if canSave {
                         saveWord(keepOpen: false)
                     }
@@ -303,6 +310,7 @@ struct QuickAddView: View {
             .foregroundStyle(.secondary)
             .focused($focusedField, equals: .englishHint)
             .onSubmit {
+                if notifyDuplicateIfPresent() { return }
                 if canSave {
                     saveWord(keepOpen: false)
                 }
@@ -324,6 +332,7 @@ struct QuickAddView: View {
                     .padding(.vertical, 7)
                     .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
                     .onSubmit {
+                        if notifyDuplicateIfPresent() { return }
                         if canSave {
                             saveWord(keepOpen: false)
                         }
@@ -414,6 +423,7 @@ struct QuickAddView: View {
         customTagInput = ""
         showTagsField = false
         savedToast = nil
+        duplicateToast = nil
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             focusedField = .term
@@ -423,6 +433,7 @@ struct QuickAddView: View {
     private func handleTermChanged(_ newValue: String) {
         translateTask?.cancel()
         translationError = false
+        duplicateToast = nil
 
         let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -501,35 +512,24 @@ struct QuickAddView: View {
         userEditedUA = true
     }
 
-    private func updateExistingCard(_ existing: WordCard) {
-        var updated = existing
-        let cleanUA = translationUA.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanUA.isEmpty {
-            updated.translationUA = cleanUA
+    private func notifyDuplicateIfPresent() -> Bool {
+        guard duplicateCard != nil else { return false }
+        let message = "Слово вже є у словнику"
+        withAnimation {
+            duplicateToast = message
         }
-        let cleanEN = englishHint.trimmingCharacters(in: .whitespacesAndNewlines)
-        if selectedLanguage.supportsEnglishBridgeHint && !cleanEN.isEmpty {
-            updated.englishHint = cleanEN
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+            withAnimation {
+                if duplicateToast == message {
+                    duplicateToast = nil
+                }
+            }
         }
-        let cleanEx = example.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanEx.isEmpty {
-            updated.example = cleanEx
-        }
-        let finalTags = TagPickerBar.mergedTags(selected: selectedTags, pendingInput: customTagInput)
-        if !finalTags.isEmpty {
-            updated.tags = WordCard.normalizeTags(updated.tags + finalTags)
-        }
-        updated.alternatives = alternatives
-        store.updateCard(updated)
-
-        if isFloatingPanel {
-            coordinator.closeQuickPanel()
-        } else {
-            showToastAndReset("Оновлено ✓")
-        }
+        return true
     }
 
     private func saveWord(keepOpen: Bool) {
+        if notifyDuplicateIfPresent() { return }
         guard canSave else { return }
 
         let finalTags = TagPickerBar.mergedTags(selected: selectedTags, pendingInput: customTagInput)

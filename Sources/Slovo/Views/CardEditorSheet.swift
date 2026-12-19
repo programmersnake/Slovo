@@ -17,9 +17,16 @@ struct CardEditorSheet: View {
     @State private var language: StudyLanguage = .french
     @State private var isTranslating: Bool = false
 
+    private var duplicateCard: WordCard? {
+        let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return store.findExisting(term: trimmed, language: language, excludingID: existingCard?.id)
+    }
+
     private var canSave: Bool {
         !term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        !translationUA.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !translationUA.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        duplicateCard == nil
     }
 
     var body: some View {
@@ -62,6 +69,21 @@ struct CardEditorSheet: View {
                         }
                     }
                     .disabled(term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isTranslating)
+                }
+                if let existing = duplicateCard {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .font(.caption)
+                        Text("Таке слово вже є у словнику (\(language.shortCode)): «\(existing.term)» — \(existing.translationUA)")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .lineLimit(2)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                 }
             }
 
@@ -127,7 +149,7 @@ struct CardEditorSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 470, height: 440)
+        .frame(width: 470, height: 465)
         .onAppear {
             if let card = existingCard {
                 term = card.term
@@ -158,7 +180,7 @@ struct CardEditorSheet: View {
     }
 
     private func save() {
-        guard canSave else { return }
+        guard canSave, duplicateCard == nil else { return }
         let finalTags = TagPickerBar.mergedTags(selected: selectedTags, pendingInput: customTagInput)
         if var card = existingCard {
             card.term = term.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -169,7 +191,7 @@ struct CardEditorSheet: View {
             card.example = cleanEx.isEmpty ? nil : cleanEx
             card.tags = finalTags
             card.language = language
-            store.updateCard(card)
+            guard store.updateCard(card) else { return }
         } else {
             store.addCard(
                 term: term,

@@ -400,6 +400,9 @@ public final class WordStore: ObservableObject {
     ) -> WordCard {
         let now = Date()
         let cleanTerm = term.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        if let existing = findExisting(term: cleanTerm, language: language) {
+            return existing
+        }
         let cleanUA = translationUA.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
         let cleanHint = englishHint?.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
         let cleanExample = example?.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
@@ -425,10 +428,14 @@ public final class WordStore: ObservableObject {
         return card
     }
 
-    public func updateCard(_ updated: WordCard) {
-        guard let idx = cards.firstIndex(where: { $0.id == updated.id }) else { return }
+    @discardableResult
+    public func updateCard(_ updated: WordCard) -> Bool {
+        guard let idx = cards.firstIndex(where: { $0.id == updated.id }) else { return false }
         var copy = updated
         copy.term = copy.term.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        if findExisting(term: copy.term, language: copy.language, excludingID: copy.id) != nil {
+            return false
+        }
         copy.translationUA = copy.translationUA.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
         let cleanHint = copy.englishHint?.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
         copy.englishHint = (cleanHint?.isEmpty == false) ? cleanHint : nil
@@ -441,6 +448,7 @@ public final class WordStore: ObservableObject {
         copy.updatedAt = Date()
         cards[idx] = copy
         saveDatabase()
+        return true
     }
 
     public func deleteCard(id: UUID) {
@@ -464,11 +472,14 @@ public final class WordStore: ObservableObject {
         saveDatabase()
     }
 
-    public func findExisting(term: String, language: StudyLanguage? = nil) -> WordCard? {
+    public func findExisting(term: String, language: StudyLanguage? = nil, excludingID: UUID? = nil) -> WordCard? {
         let normalizedQuery = SpellingChecker.normalize(term)
         guard !normalizedQuery.isEmpty else { return nil }
 
         return cards.first { card in
+            if let excludingID, card.id == excludingID {
+                return false
+            }
             if let language, card.language != language {
                 return false
             }

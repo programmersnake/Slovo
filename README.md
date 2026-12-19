@@ -36,7 +36,7 @@ bash scripts/run_tests.sh
 
 ### Android Setup
 
-Open the [`android/`](android/) directory in Android Studio or IntelliJ IDEA and build or run on a device. See [docs/ANDROID.md](docs/ANDROID.md) for details.
+Run `bash scripts/build_apk.sh` to get a signed, installable `dist/Slovo.apk`, or open [`android/`](android/) in Android Studio (or any Gradle-compatible IDE) and run on a device. See [docs/ANDROID.md](docs/ANDROID.md) for details.
 
 ## Privacy & Security
 

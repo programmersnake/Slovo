@@ -12,7 +12,7 @@ DerivedData/
 xcuserdata/
 *.xcuserstate
 
-# IntelliJ IDEA / Android Studio / Gradle (recursive for nested modules)
+# IDE / Gradle (recursive for nested modules)
 **/.idea/
 *.iml
 **/.gradle/

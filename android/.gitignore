@@ -1,4 +1,4 @@
-# Gradle / IntelliJ / Android Studio
+# Gradle / IDE
 .gradle/
 .idea/
 local.properties
