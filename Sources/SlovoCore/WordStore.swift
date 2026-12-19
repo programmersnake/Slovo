@@ -1,0 +1,797 @@
+import Foundation
+
+@MainActor
+public final class WordStore: ObservableObject {
+    @Published public private(set) var cards: [WordCard] = []
+    @Published public private(set) var reviewLogs: [ReviewLogEntry] = []
+    @Published public private(set) var deletedCardIDs: Set<UUID> = []
+    @Published public private(set) var directoryURL: URL
+    @Published public var settings: AppSettings {
+        didSet {
+            if !isLoading {
+                saveDatabase()
+            }
+        }
+    }
+
+    private static let customDirDefaultsKey = "SlovoCustomStorageDirectory"
+    private static let legacyAppSettingsDefaultsKey = "SlovoAppSettingsV2"
+    private static let legacySidecarFilenames = [
+        "reviews.json",
+        "deleted_ids.json",
+        "settings.json",
+        "words.backup.json",
+        "game_stats.json",
+        "Slovo-iPhone.html"
+    ]
+    private static let ownedFilenames = [
+        "words.json"
+    ] + legacySidecarFilenames
+
+    public static let maxDailyBackups: Int = 5
+    private static let backupsFolderName = "backups"
+    private static let backupFilenameRegex = #"^words_\d{4}-\d{2}-\d{2}\.json$"#
+
+    private let isIsolatedInstance: Bool
+    private var wordsURL: URL
+    private var inboxURL: URL
+
+    private var isLoading = false
+    private var lastKnownWordsModDate: Date?
+    private var lastPersistedCardCount: Int = 0
+
+    private static let encoder = SlovoJSON.makeEncoder()
+    private static let decoder = SlovoJSON.makeDecoder()
+
+    public static var defaultStorageDirectoryURL: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
+        return appSupport.appendingPathComponent("Slovo", isDirectory: true)
+    }
+
+    public static var iCloudDriveRootURL: URL? {
+        let url = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+            return url
+        }
+        return nil
+    }
+
+    public static var iCloudDriveSlovoURL: URL? {
+        iCloudDriveRootURL?.appendingPathComponent("Slovo", isDirectory: true)
+    }
+
+    public var isUsingCustomDirectory: Bool {
+        directoryURL.standardizedFileURL != Self.defaultStorageDirectoryURL.standardizedFileURL
+    }
+
+    public var isUsingICloudDirectory: Bool {
+        directoryURL.path.contains("Mobile Documents/com~apple~CloudDocs")
+    }
+
+    public init(directoryURL: URL? = nil) {
+        let baseDir: URL
+        if let custom = directoryURL {
+            baseDir = custom
+            self.isIsolatedInstance = true
+        } else {
+            self.isIsolatedInstance = false
+            // Remove any leftover ~/Library/Caches/Slovo backup folder from older builds
+            if let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+                let legacyCacheDir = cachesDir.appendingPathComponent("Slovo", isDirectory: true)
+                if FileManager.default.fileExists(atPath: legacyCacheDir.path) {
+                    try? FileManager.default.removeItem(at: legacyCacheDir)
+                }
+            }
+
+            let defaultDir = Self.defaultStorageDirectoryURL
+            let iCloudDir = Self.iCloudDriveSlovoURL
+            if let savedPath = UserDefaults.standard.string(forKey: Self.customDirDefaultsKey),
+               !savedPath.isEmpty {
+                let candidate = URL(fileURLWithPath: savedPath, isDirectory: true)
+                if FileManager.default.fileExists(atPath: candidate.path) ||
+                    FileManager.default.isWritableFile(atPath: candidate.deletingLastPathComponent().path) {
+                    baseDir = candidate
+                } else {
+                    baseDir = defaultDir
+                }
+            } else if let iCloudDir,
+                      FileManager.default.fileExists(atPath: iCloudDir.appendingPathComponent("words.json").path),
+                      !FileManager.default.fileExists(atPath: defaultDir.appendingPathComponent("words.json").path) {
+                baseDir = iCloudDir
+            } else {
+                baseDir = defaultDir
+            }
+        }
+
+        self.directoryURL = baseDir
+        self.wordsURL = baseDir.appendingPathComponent("words.json")
+        self.inboxURL = baseDir.appendingPathComponent("inbox.txt")
+        self.settings = AppSettings()
+
+        try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+        loadAndMigrateFromDisk()
+    }
+
+    // MARK: - Folder Switching & iCloud Sync
+
+    public func changeStorageDirectory(to newURL: URL) throws {
+        let oldDir = directoryURL.standardizedFileURL
+        let standardizedNew = newURL.standardizedFileURL
+        guard standardizedNew != oldDir else { return }
+
+        try FileManager.default.createDirectory(at: standardizedNew, withIntermediateDirectories: true)
+
+        // Merge any existing Slovo cards/logs/deletions in the target folder while keeping current settings
+        let targetResult = decodeDirectoryPayload(at: standardizedNew)
+        if let targetPayload = targetResult.payload {
+            let dataOnlyPayload = SyncPayload(
+                cards: targetPayload.cards,
+                deletedCardIDs: targetPayload.deletedCardIDs,
+                reviewLogs: targetPayload.reviewLogs,
+                settings: nil,
+                serverTimestamp: targetPayload.serverTimestamp
+            )
+            _ = mergeSyncPayload(dataOnlyPayload, persistAfter: false)
+        }
+
+        assignDirectoryURLs(standardizedNew)
+        let targetBackupsDir = standardizedNew.appendingPathComponent(Self.backupsFolderName, isDirectory: true)
+        let oldBackupsDir = oldDir.appendingPathComponent(Self.backupsFolderName, isDirectory: true)
+        if FileManager.default.fileExists(atPath: oldBackupsDir.path),
+           let files = try? FileManager.default.contentsOfDirectory(atPath: oldBackupsDir.path) {
+            let matching = files.filter { Self.isBackupFilename($0) }
+            if !matching.isEmpty {
+                try? FileManager.default.createDirectory(at: targetBackupsDir, withIntermediateDirectories: true)
+                for file in matching {
+                    let src = oldBackupsDir.appendingPathComponent(file)
+                    let dst = targetBackupsDir.appendingPathComponent(file)
+                    if !FileManager.default.fileExists(atPath: dst.path) {
+                        try? FileManager.default.copyItem(at: src, to: dst)
+                    }
+                }
+                pruneBackups(in: targetBackupsDir)
+            }
+        }
+        if FileManager.default.fileExists(atPath: wordsURL.path) {
+            lastPersistedCardCount = targetResult.payload?.cards.count ?? 0
+        } else {
+            lastPersistedCardCount = 0
+        }
+
+        if !isIsolatedInstance {
+            if standardizedNew == Self.defaultStorageDirectoryURL.standardizedFileURL ||
+                standardizedNew == Self.iCloudDriveSlovoURL?.standardizedFileURL {
+                UserDefaults.standard.removeObject(forKey: Self.customDirDefaultsKey)
+            } else {
+                UserDefaults.standard.set(standardizedNew.path, forKey: Self.customDirDefaultsKey)
+            }
+        }
+
+        saveDatabase()
+
+        // Remove Slovo's own files from the old folder (and remove old folder only if now empty)
+        if FileManager.default.fileExists(atPath: wordsURL.path) {
+            cleanupOwnedFiles(in: oldDir)
+        }
+    }
+
+    public func resetToDefaultStorageDirectory() throws {
+        try changeStorageDirectory(to: Self.defaultStorageDirectoryURL)
+    }
+
+    private func assignDirectoryURLs(_ baseDir: URL) {
+        self.directoryURL = baseDir
+        self.wordsURL = baseDir.appendingPathComponent("words.json")
+        self.inboxURL = baseDir.appendingPathComponent("inbox.txt")
+        self.lastKnownWordsModDate = fileModificationDate(of: wordsURL)
+    }
+
+    @discardableResult
+    public func reloadExternalChangesIfNeeded() -> Bool {
+        guard let diskModDate = fileModificationDate(of: wordsURL) else { return false }
+        if let known = lastKnownWordsModDate, diskModDate <= known {
+            return false
+        }
+
+        let decoded = decodeDirectoryPayload(at: directoryURL)
+        guard let payload = decoded.payload else { return false }
+
+        let beforeCards = cards
+        let beforeLogs = reviewLogs
+        let beforeDeleted = deletedCardIDs
+        let beforeSettings = settings
+
+        _ = mergeSyncPayload(payload, persistAfter: false)
+        lastKnownWordsModDate = diskModDate
+
+        return cards != beforeCards || reviewLogs != beforeLogs || deletedCardIDs != beforeDeleted || settings != beforeSettings
+    }
+
+    @discardableResult
+    public func processInboxFileIfPresent() async -> Int {
+        guard FileManager.default.fileExists(atPath: inboxURL.path),
+              let raw = try? String(contentsOf: inboxURL, encoding: .utf8) else {
+            return 0
+        }
+
+        let rawLines = raw.components(separatedBy: .newlines)
+        var addedCount = 0
+        var remainingLines: [String] = []
+
+        for line in rawLines {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+
+            if trimmed.contains("\t") || trimmed.contains(";") {
+                let parsed = TSVCodec.importSeparatedText(trimmed, defaultLanguage: settings.defaultLanguage)
+                if !parsed.isEmpty {
+                    addedCount += importCards(parsed)
+                }
+            } else {
+                let lang = LanguageDetector.detect(trimmed, fallback: settings.defaultLanguage)
+                if findExisting(term: trimmed, language: lang) != nil {
+                    continue
+                }
+                if let translated = await TranslationService.translate(text: trimmed, source: lang) {
+                    addCard(
+                        term: trimmed,
+                        translationUA: translated.translationUA,
+                        englishHint: lang.supportsEnglishBridgeHint ? translated.englishHint : nil,
+                        alternatives: translated.alternativesUA,
+                        language: lang
+                    )
+                    addedCount += 1
+                } else {
+                    remainingLines.append(trimmed)
+                }
+            }
+        }
+
+        if remainingLines.isEmpty {
+            try? FileManager.default.removeItem(at: inboxURL)
+        } else {
+            let updatedContent = remainingLines.joined(separator: "\n") + "\n"
+            try? updatedContent.write(to: inboxURL, atomically: true, encoding: .utf8)
+        }
+        return addedCount
+    }
+
+    // MARK: - Portable Payload & Merge
+
+    /// Portable JSON payload without Mac-specific `settings` (for export / Scriptable / Android).
+    public func exportSyncPayload() -> SyncPayload {
+        SyncPayload(
+            cards: cards,
+            deletedCardIDs: Array(deletedCardIDs),
+            reviewLogs: reviewLogs,
+            settings: nil,
+            serverTimestamp: Date()
+        )
+    }
+
+    /// Unified payload persisted to `words.json` (includes `settings`).
+    private func exportDatabasePayload() -> SyncPayload {
+        SyncPayload(
+            cards: cards,
+            deletedCardIDs: Array(deletedCardIDs),
+            reviewLogs: reviewLogs,
+            settings: settings,
+            serverTimestamp: Date()
+        )
+    }
+
+    public func exportPortableJSON() throws -> Data {
+        try Self.encoder.encode(exportSyncPayload())
+    }
+
+    @discardableResult
+    public func importPortableJSON(_ data: Data) throws -> Int {
+        let incoming: SyncPayload
+        if let payload = try? Self.decoder.decode(SyncPayload.self, from: data) {
+            incoming = SyncPayload(
+                cards: payload.cards,
+                deletedCardIDs: payload.deletedCardIDs,
+                reviewLogs: payload.reviewLogs,
+                settings: nil,
+                serverTimestamp: payload.serverTimestamp
+            )
+        } else {
+            let legacyCards = try Self.decoder.decode([WordCard].self, from: data)
+            incoming = SyncPayload(
+                cards: legacyCards,
+                deletedCardIDs: [],
+                reviewLogs: [],
+                settings: nil,
+                serverTimestamp: Date()
+            )
+        }
+
+        let beforeByID = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
+        let beforeDeleted = deletedCardIDs
+        _ = mergeSyncPayload(incoming, persistAfter: true)
+
+        var changedCount = 0
+        for card in cards {
+            if let old = beforeByID[card.id] {
+                if card.updatedAt > old.updatedAt {
+                    changedCount += 1
+                }
+            } else if !beforeDeleted.contains(card.id) {
+                changedCount += 1
+            }
+        }
+        return changedCount
+    }
+
+    public func exportSyncPayloadData() -> Data {
+        (try? Self.encoder.encode(exportSyncPayload())) ?? Data("{}".utf8)
+    }
+
+    public func exportSyncPayloadJSONString() -> String? {
+        String(data: exportSyncPayloadData(), encoding: .utf8)
+    }
+
+    @discardableResult
+    public func mergeSyncPayload(_ incoming: SyncPayload, persistAfter: Bool = true) -> SyncPayload {
+        deletedCardIDs.formUnion(incoming.deletedCardIDs)
+
+        var byID: [UUID: WordCard] = [:]
+        for card in cards where !deletedCardIDs.contains(card.id) {
+            byID[card.id] = card
+        }
+
+        for remote in incoming.cards where !deletedCardIDs.contains(remote.id) {
+            if let local = byID[remote.id] {
+                if remote.updatedAt > local.updatedAt {
+                    byID[remote.id] = remote
+                }
+            } else {
+                byID[remote.id] = remote
+            }
+        }
+
+        self.cards = byID.values.sorted { $0.createdAt > $1.createdAt }
+
+        var logsByID: [UUID: ReviewLogEntry] = [:]
+        for entry in reviewLogs { logsByID[entry.id] = entry }
+        for entry in incoming.reviewLogs { logsByID[entry.id] = entry }
+        self.reviewLogs = logsByID.values.sorted { $0.timestamp < $1.timestamp }
+
+        // Only update settings if payload explicitly carries them (never overwrite from mobile sync)
+        if let incomingSettings = incoming.settings {
+            isLoading = true
+            self.settings = incomingSettings
+            isLoading = false
+        }
+
+        if persistAfter {
+            saveDatabase()
+        }
+
+        return exportSyncPayload()
+    }
+
+    // MARK: - CRUD
+
+    public var allTags: [String] {
+        var unique = Set<String>()
+        for card in cards {
+            for tag in card.tags {
+                unique.insert(tag)
+            }
+        }
+        let orderedCEFR = WordCard.cefrTags.filter { unique.contains($0) }
+        let others = unique.filter { !WordCard.cefrTags.contains($0) }.sorted()
+        return orderedCEFR + others
+    }
+
+    @discardableResult
+    public func addCard(
+        term: String,
+        translationUA: String,
+        englishHint: String? = nil,
+        example: String? = nil,
+        alternatives: [String] = [],
+        tags: [String] = [],
+        language: StudyLanguage
+    ) -> WordCard {
+        let now = Date()
+        let cleanTerm = term.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        let cleanUA = translationUA.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        let cleanHint = englishHint?.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        let cleanExample = example?.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        let cleanAlternatives = alternatives
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping }
+            .filter { !$0.isEmpty }
+        let cleanTags = WordCard.normalizeTags(tags)
+
+        let card = WordCard(
+            term: cleanTerm,
+            translationUA: cleanUA,
+            englishHint: (cleanHint?.isEmpty == false) ? cleanHint : nil,
+            example: (cleanExample?.isEmpty == false) ? cleanExample : nil,
+            alternatives: cleanAlternatives,
+            tags: cleanTags,
+            language: language,
+            createdAt: now,
+            updatedAt: now
+        )
+        deletedCardIDs.remove(card.id)
+        cards.insert(card, at: 0)
+        saveDatabase()
+        return card
+    }
+
+    public func updateCard(_ updated: WordCard) {
+        guard let idx = cards.firstIndex(where: { $0.id == updated.id }) else { return }
+        var copy = updated
+        copy.term = copy.term.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        copy.translationUA = copy.translationUA.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        let cleanHint = copy.englishHint?.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        copy.englishHint = (cleanHint?.isEmpty == false) ? cleanHint : nil
+        let cleanExample = copy.example?.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        copy.example = (cleanExample?.isEmpty == false) ? cleanExample : nil
+        copy.alternatives = copy.alternatives
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping }
+            .filter { !$0.isEmpty }
+        copy.tags = WordCard.normalizeTags(copy.tags)
+        copy.updatedAt = Date()
+        cards[idx] = copy
+        saveDatabase()
+    }
+
+    public func deleteCard(id: UUID) {
+        cards.removeAll { $0.id == id }
+        deletedCardIDs.insert(id)
+        saveDatabase()
+    }
+
+    public func resetProgress(id: UUID) {
+        guard let idx = cards.firstIndex(where: { $0.id == id }) else { return }
+        var card = cards[idx]
+        card.repetition = 0
+        card.intervalDays = 0
+        card.easeFactor = 2.5
+        card.dueDate = Date()
+        card.lastReviewedAt = nil
+        card.reviewCount = 0
+        card.lapseCount = 0
+        card.updatedAt = Date()
+        cards[idx] = card
+        saveDatabase()
+    }
+
+    public func findExisting(term: String, language: StudyLanguage? = nil) -> WordCard? {
+        let normalizedQuery = SpellingChecker.normalize(term)
+        guard !normalizedQuery.isEmpty else { return nil }
+
+        return cards.first { card in
+            if let language, card.language != language {
+                return false
+            }
+            return SpellingChecker.normalize(card.term) == normalizedQuery
+        }
+    }
+
+    public func gradeCard(
+        id: UUID,
+        grade: ReviewGrade,
+        mode: StudyMode,
+        now: Date = Date()
+    ) {
+        guard let idx = cards.firstIndex(where: { $0.id == id }) else { return }
+        var updated = SpacedRepetition.schedule(card: cards[idx], grade: grade, now: now)
+        updated.updatedAt = now
+        cards[idx] = updated
+
+        let entry = ReviewLogEntry(cardId: id, timestamp: now, grade: grade, mode: mode)
+        reviewLogs.append(entry)
+
+        saveDatabase()
+    }
+
+    @discardableResult
+    public func importCards(_ incoming: [WordCard]) -> Int {
+        var addedCount = 0
+        for item in incoming.reversed() {
+            if findExisting(term: item.term, language: item.language) == nil {
+                deletedCardIDs.remove(item.id)
+                cards.insert(item, at: 0)
+                addedCount += 1
+            }
+        }
+        if addedCount > 0 {
+            saveDatabase()
+        }
+        return addedCount
+    }
+
+    public func addSampleCards() {
+        let samples: [(String, String, String?, String?, StudyLanguage)] = [
+            ("époustouflant", "приголомшливий, неймовірний", "breathtaking, stunning", "Ce paysage est vraiment époustouflant.", .french),
+            ("l'écureuil", "білка", "squirrel", "Un petit écureuil court dans le parc.", .french),
+            ("avoir hâte de", "з нетерпінням чекати на", "to look forward to", "J'ai hâte de partir en vacances.", .french),
+            ("ubiquitous", "всюдисущий, поширений скрізь", nil, "Smartphones have become ubiquitous in daily life.", .english),
+            ("serendipity", "щасливий випадок, інтуїтивна знахідка", nil, "Finding that cozy café was pure serendipity.", .english)
+        ]
+
+        for (term, ua, enHint, example, lang) in samples.reversed() {
+            if findExisting(term: term, language: lang) == nil {
+                addCard(
+                    term: term,
+                    translationUA: ua,
+                    englishHint: enHint,
+                    example: example,
+                    language: lang
+                )
+            }
+        }
+    }
+
+    // MARK: - Queries & Stats
+
+    public func dueCards(filter: LanguageFilter = .all, tag: String? = nil, now: Date = Date()) -> [WordCard] {
+        cards
+            .filter { filter.matches($0.language) && (tag == nil || $0.hasTag(tag!)) && $0.isDue(at: now) }
+            .sorted { lhs, rhs in
+                if lhs.dueDate != rhs.dueDate {
+                    return lhs.dueDate < rhs.dueDate
+                }
+                return lhs.createdAt > rhs.createdAt
+            }
+    }
+
+    public func cramCards(filter: LanguageFilter = .all, tag: String? = nil, limit: Int = 10) -> [WordCard] {
+        let filtered = cards.filter { filter.matches($0.language) && (tag == nil || $0.hasTag(tag!)) }
+        let sorted = filtered.sorted { lhs, rhs in
+            let lDate = lhs.lastReviewedAt ?? .distantPast
+            let rDate = rhs.lastReviewedAt ?? .distantPast
+            if lDate != rDate {
+                return lDate < rDate
+            }
+            return lhs.createdAt > rhs.createdAt
+        }
+        return Array(sorted.prefix(limit))
+    }
+
+    public func dueCount(filter: LanguageFilter = .all, tag: String? = nil, now: Date = Date()) -> Int {
+        cards.reduce(into: 0) { count, card in
+            if filter.matches(card.language) && (tag == nil || card.hasTag(tag!)) && card.isDue(at: now) {
+                count += 1
+            }
+        }
+    }
+
+    public func todayReviewedCount(now: Date = Date()) -> Int {
+        let calendar = Calendar.current
+        let currentStudyDay = SpacedRepetition.studyDayStart(for: now, calendar: calendar)
+        return reviewLogs.reduce(into: 0) { count, log in
+            if SpacedRepetition.studyDayStart(for: log.timestamp, calendar: calendar) == currentStudyDay {
+                count += 1
+            }
+        }
+    }
+
+    public func currentStreakDays(now: Date = Date()) -> Int {
+        let calendar = Calendar.current
+        let activeDays = Set(reviewLogs.map { SpacedRepetition.studyDayStart(for: $0.timestamp, calendar: calendar) })
+        guard !activeDays.isEmpty else { return 0 }
+
+        var streak = 0
+        var cursor = SpacedRepetition.studyDayStart(for: now, calendar: calendar)
+
+        if !activeDays.contains(cursor) {
+            guard let yesterday = calendar.date(byAdding: .day, value: -1, to: cursor),
+                  activeDays.contains(yesterday) else {
+                return 0
+            }
+            cursor = yesterday
+        }
+
+        while activeDays.contains(cursor) {
+            streak += 1
+            guard let previous = calendar.date(byAdding: .day, value: -1, to: cursor) else { break }
+            cursor = previous
+        }
+
+        return streak
+    }
+
+    // MARK: - Persistence & Migration
+
+    private func decodeDirectoryPayload(at dir: URL) -> (payload: SyncPayload?, legacySettings: AppSettings?, foundLegacySidecars: Bool) {
+        let dirWordsURL = dir.appendingPathComponent("words.json")
+        let dirBackupURL = dir.appendingPathComponent("words.backup.json")
+        let dirReviewsURL = dir.appendingPathComponent("reviews.json")
+        let dirDeletedURL = dir.appendingPathComponent("deleted_ids.json")
+        let dirSettingsURL = dir.appendingPathComponent("settings.json")
+
+        var cardsResult: [WordCard] = []
+        var deletedResult: Set<UUID> = []
+        var logsByID: [UUID: ReviewLogEntry] = [:]
+        var embeddedSettings: AppSettings?
+        var foundAnyData = false
+
+        for fileURL in [dirWordsURL, dirBackupURL] {
+            guard let data = try? Data(contentsOf: fileURL) else { continue }
+            if let unified = try? Self.decoder.decode(SyncPayload.self, from: data) {
+                cardsResult = unified.cards
+                deletedResult.formUnion(unified.deletedCardIDs)
+                for log in unified.reviewLogs { logsByID[log.id] = log }
+                embeddedSettings = unified.settings
+                foundAnyData = true
+                break
+            } else if let legacyCards = try? Self.decoder.decode([WordCard].self, from: data) {
+                cardsResult = legacyCards
+                foundAnyData = true
+                break
+            }
+        }
+
+        if let data = try? Data(contentsOf: dirDeletedURL),
+           let legacyDeleted = try? Self.decoder.decode([UUID].self, from: data) {
+            deletedResult.formUnion(legacyDeleted)
+            foundAnyData = true
+        }
+        if let data = try? Data(contentsOf: dirReviewsURL),
+           let legacyLogs = try? Self.decoder.decode([ReviewLogEntry].self, from: data) {
+            for log in legacyLogs { logsByID[log.id] = log }
+            foundAnyData = true
+        }
+
+        var legacySettings: AppSettings?
+        if let data = try? Data(contentsOf: dirSettingsURL),
+           let decoded = try? Self.decoder.decode(AppSettings.self, from: data) {
+            legacySettings = decoded
+        }
+
+        let foundLegacySidecars = Self.legacySidecarFilenames.contains {
+            FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path)
+        }
+
+        let payload: SyncPayload? = foundAnyData
+            ? SyncPayload(
+                cards: cardsResult.filter { !deletedResult.contains($0.id) },
+                deletedCardIDs: Array(deletedResult),
+                reviewLogs: logsByID.values.sorted { $0.timestamp < $1.timestamp },
+                settings: embeddedSettings ?? legacySettings,
+                serverTimestamp: Date()
+            )
+            : nil
+
+        return (payload, legacySettings, foundLegacySidecars)
+    }
+
+    private func loadAndMigrateFromDisk() {
+        isLoading = true
+
+        let result = decodeDirectoryPayload(at: directoryURL)
+        var migratedFromUserDefaults = false
+
+        if let payload = result.payload {
+            self.deletedCardIDs = Set(payload.deletedCardIDs)
+            self.cards = payload.cards.filter { !deletedCardIDs.contains($0.id) }
+            self.reviewLogs = payload.reviewLogs
+            if let embedded = payload.settings {
+                self.settings = embedded
+            }
+        }
+
+        // One-time migration from previous UserDefaults key -> inside words.json, then delete the key
+        if !isIsolatedInstance,
+           let defaultsData = UserDefaults.standard.data(forKey: Self.legacyAppSettingsDefaultsKey) {
+            if result.payload?.settings == nil,
+               let decoded = try? Self.decoder.decode(AppSettings.self, from: defaultsData) {
+                self.settings = decoded
+                migratedFromUserDefaults = true
+            }
+            UserDefaults.standard.removeObject(forKey: Self.legacyAppSettingsDefaultsKey)
+        }
+
+        isLoading = false
+        lastPersistedCardCount = FileManager.default.fileExists(atPath: wordsURL.path) ? cards.count : 0
+
+        let needsWrite = migratedFromUserDefaults
+            || result.foundLegacySidecars
+            || result.payload?.settings == nil
+            || !FileManager.default.fileExists(atPath: wordsURL.path)
+
+        if needsWrite {
+            saveDatabase()
+        } else {
+            lastKnownWordsModDate = fileModificationDate(of: wordsURL)
+        }
+    }
+
+    public static func backupFilename(for date: Date, calendar: Calendar = .current) -> String {
+        let studyDay = SpacedRepetition.studyDayStart(for: date, calendar: calendar)
+        let comps = calendar.dateComponents([.year, .month, .day], from: studyDay)
+        let y = comps.year ?? 2026
+        let m = comps.month ?? 1
+        let d = comps.day ?? 1
+        return String(format: "words_%04d-%02d-%02d.json", y, m, d)
+    }
+
+    private static func isBackupFilename(_ name: String) -> Bool {
+        name.range(of: backupFilenameRegex, options: .regularExpression) != nil
+    }
+
+    private func rotateDailyBackupIfNeeded(now: Date = Date()) {
+        guard lastPersistedCardCount > 0,
+              FileManager.default.fileExists(atPath: wordsURL.path) else {
+            return
+        }
+        let backupsDir = directoryURL.appendingPathComponent(Self.backupsFolderName, isDirectory: true)
+        let todayURL = backupsDir.appendingPathComponent(Self.backupFilename(for: now))
+        if !FileManager.default.fileExists(atPath: todayURL.path) {
+            try? FileManager.default.createDirectory(at: backupsDir, withIntermediateDirectories: true)
+            try? FileManager.default.copyItem(at: wordsURL, to: todayURL)
+        }
+        pruneBackups(in: backupsDir)
+    }
+
+    private func pruneBackups(in backupsDir: URL) {
+        guard let contents = try? FileManager.default.contentsOfDirectory(atPath: backupsDir.path) else {
+            return
+        }
+        let matching = contents.filter { Self.isBackupFilename($0) }.sorted()
+        guard matching.count > Self.maxDailyBackups else { return }
+        let removeCount = matching.count - Self.maxDailyBackups
+        for name in matching.prefix(removeCount) {
+            try? FileManager.default.removeItem(at: backupsDir.appendingPathComponent(name))
+        }
+    }
+
+    private func saveDatabase() {
+        guard let data = try? Self.encoder.encode(exportDatabasePayload()) else { return }
+        do {
+            rotateDailyBackupIfNeeded()
+            try data.write(to: wordsURL, options: .atomic)
+            lastPersistedCardCount = cards.count
+            lastKnownWordsModDate = fileModificationDate(of: wordsURL)
+            cleanupLegacySidecarFiles(in: directoryURL)
+        } catch {
+            // Keep existing files untouched if write failed
+        }
+    }
+
+    private func cleanupLegacySidecarFiles(in dir: URL) {
+        guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("words.json").path) else {
+            return
+        }
+        for name in Self.legacySidecarFilenames {
+            let fileURL = dir.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                try? FileManager.default.removeItem(at: fileURL)
+            }
+        }
+    }
+
+    private func cleanupOwnedFiles(in dir: URL) {
+        for name in Self.ownedFilenames {
+            let fileURL = dir.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                try? FileManager.default.removeItem(at: fileURL)
+            }
+        }
+        let backupsDir = dir.appendingPathComponent(Self.backupsFolderName, isDirectory: true)
+        if let backupFiles = try? FileManager.default.contentsOfDirectory(atPath: backupsDir.path) {
+            for name in backupFiles where Self.isBackupFilename(name) {
+                try? FileManager.default.removeItem(at: backupsDir.appendingPathComponent(name))
+            }
+            if let remaining = try? FileManager.default.contentsOfDirectory(atPath: backupsDir.path), remaining.isEmpty {
+                try? FileManager.default.removeItem(at: backupsDir)
+            }
+        }
+        if let contents = try? FileManager.default.contentsOfDirectory(atPath: dir.path), contents.isEmpty {
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    private func fileModificationDate(of url: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+    }
+}

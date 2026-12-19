@@ -1,0 +1,526 @@
+import Foundation
+
+public enum SlovoJSON {
+    public static func makeEncoder() -> JSONEncoder {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        enc.dateEncodingStrategy = .iso8601
+        return enc
+    }
+
+    public static func makeDecoder() -> JSONDecoder {
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let str = try container.decode(String.self)
+
+            let fractional = ISO8601DateFormatter()
+            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = fractional.date(from: str) {
+                return date
+            }
+
+            let standard = ISO8601DateFormatter()
+            standard.formatOptions = [.withInternetDateTime]
+            if let date = standard.date(from: str) {
+                return date
+            }
+
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid ISO-8601 date string: \(str)"
+            )
+        }
+        return dec
+    }
+}
+
+public enum StudyLanguage: String, Codable, CaseIterable, Identifiable, Sendable {
+    case french = "fr"
+    case english = "en"
+
+    public var id: String { rawValue }
+
+    public var flag: String {
+        switch self {
+        case .french: return "🇫🇷"
+        case .english: return "🇬🇧"
+        }
+    }
+
+    public var shortCode: String {
+        rawValue.uppercased()
+    }
+
+    public var title: String {
+        switch self {
+        case .french: return "Французька"
+        case .english: return "Англійська"
+        }
+    }
+
+    public var recallPrompt: String {
+        switch self {
+        case .french: return "Згадай французькою"
+        case .english: return "Згадай англійською"
+        }
+    }
+
+    public var voiceLocale: String {
+        switch self {
+        case .french: return "fr-FR"
+        case .english: return "en-US"
+        }
+    }
+
+    public var diacritics: [String] {
+        switch self {
+        case .french: return ["é", "è", "ê", "ë", "à", "â", "ç", "ù", "û", "ô", "î", "ï", "œ", "'"]
+        case .english: return []
+        }
+    }
+
+    public var articlePrefixes: [String] {
+        switch self {
+        case .french: return ["l'", "d'", "le ", "la ", "les ", "un ", "une ", "des ", "du "]
+        case .english: return []
+        }
+    }
+
+    public var detectorUniqueCharacters: String {
+        switch self {
+        case .french: return "éèêëàâäçùûüôöîïÿœæÉÈÊËÀÂÄÇÙÛÜÔÖÎÏŸŒÆ"
+        case .english: return ""
+        }
+    }
+
+    public var detectorPrefixes: [String] {
+        switch self {
+        case .french:
+            return ["le ", "la ", "les ", "un ", "une ", "des ", "du ", "au ", "aux ",
+                    "l'", "l’", "d'", "d’", "s'", "s’", "qu'", "qu’", "c'est ", "se ", "ne ", "avoir ", "être "]
+        case .english:
+            return ["to ", "the "]
+        }
+    }
+
+    public var preferredVoiceLocales: [String] {
+        switch self {
+        case .french: return ["fr-FR", "fr-CA"]
+        case .english: return ["en-US", "en-GB"]
+        }
+    }
+
+    public var supportsEnglishBridgeHint: Bool {
+        switch self {
+        case .french: return true
+        case .english: return false
+        }
+    }
+}
+
+public enum LanguageFilter: Hashable, CaseIterable, Identifiable, Sendable {
+    case all
+    case language(StudyLanguage)
+
+    public static var allCases: [LanguageFilter] {
+        [.all] + StudyLanguage.allCases.map { .language($0) }
+    }
+
+    public var id: String {
+        switch self {
+        case .all: return "all"
+        case .language(let lang): return lang.rawValue
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .all: return "Усі"
+        case .language(let lang): return "\(lang.flag) \(lang.shortCode)"
+        }
+    }
+
+    public func matches(_ language: StudyLanguage) -> Bool {
+        switch self {
+        case .all: return true
+        case .language(let target): return language == target
+        }
+    }
+}
+
+/// Kept for backward-compatible decoding of existing `reviews.json` and `settings.json`.
+public enum StudyMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case flashcard
+    case typing
+
+    public var id: String { rawValue }
+}
+
+public enum FlashcardDirection: String, Codable, CaseIterable, Identifiable, Sendable {
+    case direct = "direct"
+    case reverse = "reverse"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .direct: return "Іноземна → UA"
+        case .reverse: return "UA → Іноземна"
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .direct: return "Прямі"
+        case .reverse: return "Реверс"
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        self = (raw == "reverse") ? .reverse : .direct
+    }
+}
+
+public enum PracticeGame: String, Codable, CaseIterable, Identifiable, Sendable {
+    case pairs
+    case choice
+    case spelling
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .pairs: return "Пари"
+        case .choice: return "Вибір 1 з 4"
+        case .spelling: return "Правопис"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .pairs: return "З'єднай слова та переклади"
+        case .choice: return "Спокійний раунд на твоїх словах"
+        case .spelling: return "За перекладом або на слух"
+        }
+    }
+
+    public var icon: String {
+        switch self {
+        case .pairs: return "square.grid.2x2.fill"
+        case .choice: return "checklist"
+        case .spelling: return "pencil.and.outline"
+        }
+    }
+}
+
+public enum ReviewGrade: Int, Codable, CaseIterable, Identifiable, Sendable {
+    case again = 1
+    case hard = 2
+    case good = 3
+    case easy = 4
+
+    public var id: Int { rawValue }
+
+    public var title: String {
+        switch self {
+        case .again: return "Ще раз"
+        case .hard: return "Важко"
+        case .good: return "Добре"
+        case .easy: return "Легко"
+        }
+    }
+
+    public var keyHint: String {
+        "\(rawValue)"
+    }
+}
+
+public enum HotKeyPreset: String, Codable, CaseIterable, Identifiable, Sendable {
+    case optionSpace
+    case ctrlOptionSpace
+    case optionA
+    case cmdShiftL
+
+    public var id: String { rawValue }
+
+    public var displayTitle: String {
+        switch self {
+        case .optionSpace: return "⌥ + Space (рекомендовано)"
+        case .ctrlOptionSpace: return "⌃ + ⌥ + Space"
+        case .optionA: return "⌥ + A"
+        case .cmdShiftL: return "⌘ + ⇧ + L"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .optionSpace: return "⌥Space"
+        case .ctrlOptionSpace: return "⌃⌥Space"
+        case .optionA: return "⌥A"
+        case .cmdShiftL: return "⌘⇧L"
+        }
+    }
+
+    public var keyCode: UInt32 {
+        switch self {
+        case .optionSpace, .ctrlOptionSpace: return 49
+        case .optionA: return 0
+        case .cmdShiftL: return 37
+        }
+    }
+
+    public var carbonModifiers: UInt32 {
+        switch self {
+        case .optionSpace: return 2048
+        case .ctrlOptionSpace: return 4096 | 2048
+        case .optionA: return 2048
+        case .cmdShiftL: return 256 | 512
+        }
+    }
+}
+
+public struct AppSettings: Codable, Equatable, Sendable {
+    public var defaultLanguage: StudyLanguage
+    public var flashcardDirection: FlashcardDirection
+    public var autoSpeakOnReveal: Bool
+    public var showEnglishHintInTyping: Bool
+    public var hotKeyPreset: HotKeyPreset
+
+    public init(
+        defaultLanguage: StudyLanguage = .french,
+        flashcardDirection: FlashcardDirection = .direct,
+        autoSpeakOnReveal: Bool = true,
+        showEnglishHintInTyping: Bool = true,
+        hotKeyPreset: HotKeyPreset = .optionSpace
+    ) {
+        self.defaultLanguage = defaultLanguage
+        self.flashcardDirection = flashcardDirection
+        self.autoSpeakOnReveal = autoSpeakOnReveal
+        self.showEnglishHintInTyping = showEnglishHintInTyping
+        self.hotKeyPreset = hotKeyPreset
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.defaultLanguage = try container.decodeIfPresent(StudyLanguage.self, forKey: .defaultLanguage) ?? .french
+        self.flashcardDirection = try container.decodeIfPresent(FlashcardDirection.self, forKey: .flashcardDirection) ?? .direct
+        self.autoSpeakOnReveal = try container.decodeIfPresent(Bool.self, forKey: .autoSpeakOnReveal) ?? true
+        self.showEnglishHintInTyping = try container.decodeIfPresent(Bool.self, forKey: .showEnglishHintInTyping) ?? true
+        self.hotKeyPreset = try container.decodeIfPresent(HotKeyPreset.self, forKey: .hotKeyPreset) ?? .optionSpace
+    }
+}
+
+public struct ReviewLogEntry: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public let cardId: UUID
+    public let timestamp: Date
+    public let grade: ReviewGrade
+    public let mode: StudyMode
+
+    public init(
+        id: UUID = UUID(),
+        cardId: UUID,
+        timestamp: Date = Date(),
+        grade: ReviewGrade,
+        mode: StudyMode = .flashcard
+    ) {
+        self.id = id
+        self.cardId = cardId
+        self.timestamp = timestamp
+        self.grade = grade
+        self.mode = mode
+    }
+}
+
+public enum MaturityStage: String, Codable, CaseIterable, Identifiable, Sendable {
+    case new = "Нове"
+    case learning = "Вивчається"
+    case familiar = "Знайоме"
+    case mastered = "Засвоєне"
+
+    public var id: String { rawValue }
+}
+
+public struct WordCard: Identifiable, Codable, Equatable, Sendable {
+    public static let cefrTags: [String] = ["A1", "A2", "B1", "B2", "C1", "C2"]
+    public static let suggestedCategoryTags: [String] = [
+        "food", "animals", "colors", "travel", "home", "work", "verbs", "phrases"
+    ]
+    public static let suggestedTags: [String] = ["A1", "A2", "B1", "B2"] + suggestedCategoryTags
+
+    public let id: UUID
+    public var term: String
+    public var translationUA: String
+    public var englishHint: String?
+    public var example: String?
+    public var alternatives: [String]
+    public var tags: [String]
+    public var language: StudyLanguage
+
+    public var repetition: Int
+    public var intervalDays: Double
+    public var easeFactor: Double
+    public var dueDate: Date
+    public var lastReviewedAt: Date?
+    public var reviewCount: Int
+    public var lapseCount: Int
+    public let createdAt: Date
+    public var updatedAt: Date
+
+    public static func normalizeTag(_ raw: String) -> String? {
+        var cleaned = raw.precomposedStringWithCanonicalMapping
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix("#") {
+            cleaned.removeFirst()
+        }
+        cleaned = cleaned
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !cleaned.isEmpty else { return nil }
+        let upper = cleaned.uppercased()
+        if cefrTags.contains(upper) {
+            return upper
+        }
+        return cleaned.lowercased()
+    }
+
+    public static func normalizeTags(_ raw: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for item in raw {
+            guard let tag = normalizeTag(item), !seen.contains(tag) else { continue }
+            seen.insert(tag)
+            result.append(tag)
+        }
+        return result
+    }
+
+    public static func parseTagsInput(_ input: String) -> [String] {
+        let parts = input.split(whereSeparator: { $0 == "," || $0 == ";" }).map(String.init)
+        return normalizeTags(parts)
+    }
+
+    public func hasTag(_ tag: String) -> Bool {
+        guard let target = Self.normalizeTag(tag) else { return false }
+        return tags.contains(target)
+    }
+
+    public init(
+        id: UUID = UUID(),
+        term: String,
+        translationUA: String,
+        englishHint: String? = nil,
+        example: String? = nil,
+        alternatives: [String] = [],
+        tags: [String] = [],
+        language: StudyLanguage,
+        repetition: Int = 0,
+        intervalDays: Double = 0,
+        easeFactor: Double = 2.5,
+        dueDate: Date = Date(),
+        lastReviewedAt: Date? = nil,
+        reviewCount: Int = 0,
+        lapseCount: Int = 0,
+        createdAt: Date = Date(),
+        updatedAt: Date? = nil
+    ) {
+        self.id = id
+        self.term = term
+        self.translationUA = translationUA
+        self.englishHint = englishHint
+        self.example = example
+        self.alternatives = alternatives
+        self.tags = Self.normalizeTags(tags)
+        self.language = language
+        self.repetition = repetition
+        self.intervalDays = intervalDays
+        self.easeFactor = easeFactor
+        self.dueDate = dueDate
+        self.lastReviewedAt = lastReviewedAt
+        self.reviewCount = reviewCount
+        self.lapseCount = lapseCount
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt ?? lastReviewedAt ?? createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.term = try container.decode(String.self, forKey: .term)
+        self.translationUA = try container.decode(String.self, forKey: .translationUA)
+        self.englishHint = try container.decodeIfPresent(String.self, forKey: .englishHint)
+        self.example = try container.decodeIfPresent(String.self, forKey: .example)
+        self.alternatives = try container.decodeIfPresent([String].self, forKey: .alternatives) ?? []
+        self.tags = Self.normalizeTags(try container.decodeIfPresent([String].self, forKey: .tags) ?? [])
+        self.language = try container.decode(StudyLanguage.self, forKey: .language)
+        self.repetition = try container.decodeIfPresent(Int.self, forKey: .repetition) ?? 0
+        self.intervalDays = try container.decodeIfPresent(Double.self, forKey: .intervalDays) ?? 0
+        self.easeFactor = try container.decodeIfPresent(Double.self, forKey: .easeFactor) ?? 2.5
+        self.dueDate = try container.decodeIfPresent(Date.self, forKey: .dueDate) ?? Date()
+        self.lastReviewedAt = try container.decodeIfPresent(Date.self, forKey: .lastReviewedAt)
+        self.reviewCount = try container.decodeIfPresent(Int.self, forKey: .reviewCount) ?? 0
+        self.lapseCount = try container.decodeIfPresent(Int.self, forKey: .lapseCount) ?? 0
+        let decodedCreatedAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        self.createdAt = decodedCreatedAt
+        self.updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt)
+            ?? self.lastReviewedAt
+            ?? decodedCreatedAt
+    }
+
+    public static let leechLapseThreshold: Int = 5
+
+    public func isDue(at now: Date = Date()) -> Bool {
+        dueDate <= now
+    }
+
+    public var isLeech: Bool {
+        lapseCount >= Self.leechLapseThreshold
+    }
+
+    public var maturityStage: MaturityStage {
+        if reviewCount == 0 {
+            return .new
+        } else if intervalDays < 7 {
+            return .learning
+        } else if intervalDays < 21 {
+            return .familiar
+        } else {
+            return .mastered
+        }
+    }
+}
+
+public struct SyncPayload: Codable, Equatable, Sendable {
+    public var cards: [WordCard]
+    public var deletedCardIDs: [UUID]
+    public var reviewLogs: [ReviewLogEntry]
+    public var settings: AppSettings?
+    public var serverTimestamp: Date
+
+    public init(
+        cards: [WordCard],
+        deletedCardIDs: [UUID],
+        reviewLogs: [ReviewLogEntry],
+        settings: AppSettings? = nil,
+        serverTimestamp: Date = Date()
+    ) {
+        self.cards = cards
+        self.deletedCardIDs = deletedCardIDs
+        self.reviewLogs = reviewLogs
+        self.settings = settings
+        self.serverTimestamp = serverTimestamp
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.cards = try container.decodeIfPresent([WordCard].self, forKey: .cards) ?? []
+        self.deletedCardIDs = try container.decodeIfPresent([UUID].self, forKey: .deletedCardIDs) ?? []
+        self.reviewLogs = try container.decodeIfPresent([ReviewLogEntry].self, forKey: .reviewLogs) ?? []
+        self.settings = try container.decodeIfPresent(AppSettings.self, forKey: .settings)
+        self.serverTimestamp = try container.decodeIfPresent(Date.self, forKey: .serverTimestamp) ?? Date()
+    }
+}

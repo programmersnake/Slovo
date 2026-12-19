@@ -1,0 +1,45 @@
+# macOS
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+
+# SwiftPM / Xcode / macOS build outputs
+.build/
+.swiftpm/
+dist/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# IntelliJ IDEA / Android Studio / Gradle (recursive for nested modules)
+**/.idea/
+*.iml
+**/.gradle/
+**/local.properties
+android/**/build/
+*.apk
+*.aab
+
+# Secrets, environment files & signing credentials
+.env
+.env.*
+*.jks
+*.keystore
+keystore.properties
+*.pem
+*.p12
+
+# Java / temp test outputs
+*.class
+
+# Python
+__pycache__/
+*.pyc
+
+# Personal vocabulary data & backups (never commit user dictionaries)
+**/words.json
+**/words_*.json
+**/backups/
+**/inbox.txt
+*.tsv

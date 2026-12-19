@@ -1,0 +1,17 @@
+# Gradle / IntelliJ / Android Studio
+.gradle/
+.idea/
+local.properties
+build/
+app/build/
+*.iml
+
+# Build outputs & signing credentials
+*.apk
+*.aab
+*.jks
+*.keystore
+keystore.properties
+
+# macOS
+.DS_Store

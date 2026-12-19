@@ -1,0 +1,794 @@
+import Foundation
+import JavaScriptCore
+import SlovoCore
+
+private func assertTrue(_ condition: Bool, _ message: String = "", file: String = #file, line: Int = #line) {
+    if !condition {
+        fputs("❌ ASSERTION FAILED (\(file):\(line)): \(message)\n", stderr)
+        exit(1)
+    }
+}
+
+private func assertEqual<T: Equatable>(_ actual: T, _ expected: T, _ message: String = "", file: String = #file, line: Int = #line) {
+    if actual != expected {
+        fputs("❌ ASSERTION FAILED (\(file):\(line)): expected \(expected), got \(actual). \(message)\n", stderr)
+        exit(1)
+    }
+}
+
+@MainActor
+func runAllTests() async {
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+    // 1. SpacedRepetition tests
+    do {
+        let baseCard = WordCard(term: "l'écureuil", translationUA: "білка", englishHint: "squirrel", language: .french, createdAt: now)
+
+        let again = SpacedRepetition.schedule(card: baseCard, grade: .again, now: now)
+        assertEqual(again.repetition, 0, "Again resets repetition")
+        assertEqual(again.lapseCount, 0, "First review lapseCount stays 0")
+        assertTrue(abs(again.dueDate.timeIntervalSince(now) - 600) < 0.01, "Again due in 10 min")
+
+        let hard = SpacedRepetition.schedule(card: baseCard, grade: .hard, now: now)
+        assertEqual(hard.repetition, 1)
+        assertTrue(abs(hard.intervalDays - 0.5) < 0.01, "First hard = 12h")
+
+        let good1 = SpacedRepetition.schedule(card: baseCard, grade: .good, now: now)
+        assertEqual(good1.repetition, 1)
+        assertEqual(good1.intervalDays, 1.0)
+
+        let good2 = SpacedRepetition.schedule(card: good1, grade: .good, now: now)
+        assertEqual(good2.repetition, 2)
+        assertEqual(good2.intervalDays, 3.0)
+
+        let good3 = SpacedRepetition.schedule(card: good2, grade: .good, now: now)
+        assertEqual(good3.repetition, 3)
+        assertEqual(good3.intervalDays, 8.0)
+
+        let lapsed = SpacedRepetition.schedule(card: good3, grade: .again, now: now)
+        assertEqual(lapsed.repetition, 0)
+        assertEqual(lapsed.lapseCount, 1, "Mature card lapse increments lapseCount")
+
+        let easy = SpacedRepetition.schedule(card: baseCard, grade: .easy, now: now)
+        assertEqual(easy.intervalDays, 4.0)
+        assertTrue(easy.easeFactor > baseCard.easeFactor)
+
+        assertEqual(SpacedRepetition.formatInterval(days: 10.0 / 1440.0), "10 хв")
+        assertEqual(SpacedRepetition.formatInterval(days: 0.5), "12 год")
+        assertEqual(SpacedRepetition.formatInterval(days: 3.0), "3 дн")
+
+        // 04:00 AM local study-day cutoff tests
+        var cal = Calendar.current
+        cal.timeZone = .current
+        let lateNight = cal.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 23, minute: 30))!
+        let sameNight = cal.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 23, minute: 55))!
+        let nextMorning401 = cal.date(from: DateComponents(year: 2026, month: 12, day: 19, hour: 4, minute: 1))!
+        let afterMidnight130 = cal.date(from: DateComponents(year: 2026, month: 12, day: 19, hour: 1, minute: 30))!
+        let morning800 = cal.date(from: DateComponents(year: 2026, month: 12, day: 19, hour: 8, minute: 0))!
+
+        let lateGood = SpacedRepetition.schedule(card: baseCard, grade: .good, now: lateNight)
+        assertTrue(!lateGood.isDue(at: sameNight), "23:30 + 1 day must NOT be due at 23:55 same night")
+        assertTrue(lateGood.isDue(at: nextMorning401), "23:30 + 1 day MUST be due at 04:01 next morning")
+
+        let midnightGood = SpacedRepetition.schedule(card: baseCard, grade: .good, now: afterMidnight130)
+        assertTrue(midnightGood.isDue(at: morning800), "01:30 (before 04:00) + 1 day MUST be due at 08:00 morning")
+
+        let dayDir = FileManager.default.temporaryDirectory.appendingPathComponent("SlovoTests-Day-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dayDir) }
+        let dayStore = WordStore(directoryURL: dayDir)
+        let dc = dayStore.addCard(term: "jour", translationUA: "день", language: .french)
+        dayStore.gradeCard(id: dc.id, grade: .good, mode: .flashcard, now: lateNight)
+        dayStore.gradeCard(id: dc.id, grade: .good, mode: .flashcard, now: afterMidnight130)
+        assertEqual(dayStore.todayReviewedCount(now: afterMidnight130), 2, "23:30 and 01:30 belong to the same 04:00 study day")
+        print("✓ SpacedRepetition & 04:00 study-day cutoff tests passed")
+    }
+
+    // 2. SpellingChecker tests
+    do {
+        assertEqual(
+            SpellingChecker.check(expected: "l'arbre", actual: "l’arbre", language: .french),
+            .exact,
+            "Curly apostrophe should match straight apostrophe"
+        )
+        assertEqual(
+            SpellingChecker.check(expected: "maison (f)", actual: "Maison", language: .french),
+            .exact,
+            "Trailing parenthetical and case should normalize"
+        )
+
+        let accentNear = SpellingChecker.check(expected: "écureuil", actual: "ecureuil", language: .french)
+        if case .nearMatch = accentNear {} else {
+            assertTrue(false, "Missing diacritic should be nearMatch, got \(accentNear)")
+        }
+
+        let articleNear = SpellingChecker.check(expected: "la maison", actual: "maison", language: .french)
+        if case .nearMatch = articleNear {} else {
+            assertTrue(false, "Missing French article should be nearMatch, got \(articleNear)")
+        }
+
+        let wrong = SpellingChecker.check(expected: "ubiquitous", actual: "ambiguous", language: .english)
+        if case .incorrect = wrong {} else {
+            assertTrue(false, "Wrong word should be incorrect")
+        }
+
+        assertEqual(SpellingChecker.maskedHint(for: "l'écureuil", revealedCount: 2), "l'é_______")
+        let diff = SpellingChecker.characterDiff(expected: "été", actual: "ete")
+        assertEqual(diff.count, 3)
+        assertEqual(diff[0].1, false)
+        assertEqual(diff[1].1, true)
+        assertEqual(diff[2].1, false)
+
+        // Unicode NFC vs NFD test
+        let nfdCafe = "cafe\u{0301}"
+        let nfcCafe = "caf\u{00E9}"
+        assertEqual(
+            SpellingChecker.check(expected: nfcCafe, actual: nfdCafe, language: .french),
+            .exact,
+            "NFD cafe\\u0301 must match NFC café exactly"
+        )
+        assertEqual(
+            SpellingChecker.characterDiff(expected: nfdCafe, actual: nfcCafe).count,
+            4,
+            "characterDiff must normalize NFD to 4 characters"
+        )
+        let nfcDir = FileManager.default.temporaryDirectory.appendingPathComponent("SlovoTests-NFC-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: nfcDir) }
+        let nfcStore = WordStore(directoryURL: nfcDir)
+        let savedCafe = nfcStore.addCard(term: nfdCafe, translationUA: "кава", language: .french)
+        assertEqual(Array(savedCafe.term.utf8), Array(nfcCafe.utf8), "WordStore must persist canonical NFC UTF-8 bytes")
+        print("✓ SpellingChecker & Unicode NFC tests passed")
+    }
+
+    // 3. LanguageDetector tests
+    do {
+        assertEqual(LanguageDetector.detect("époustouflant"), .french)
+        assertEqual(LanguageDetector.detect("l'oiseau"), .french)
+        assertEqual(LanguageDetector.detect("avoir hâte"), .french)
+        assertEqual(LanguageDetector.detect("ubiquitous"), .english)
+        assertEqual(LanguageDetector.detect("to achieve"), .english)
+        assertEqual(LanguageDetector.detect("through"), .english)
+        assertEqual(StudyLanguage.french.recallPrompt, "Згадай французькою")
+        assertEqual(StudyLanguage.english.recallPrompt, "Згадай англійською")
+        print("✓ LanguageDetector tests passed")
+    }
+
+    // 4. TSVCodec round-trip tests (including tags)
+    do {
+        let cards = [
+            WordCard(term: "l'écureuil", translationUA: "білка", englishHint: "squirrel", example: "Un écureuil roux", tags: ["#a1", "Animals", "animals"], language: .french),
+            WordCard(term: "ubiquitous", translationUA: "всюдисущий", englishHint: nil, example: "Ubiquitous tech", tags: ["B2", "my topic"], language: .english)
+        ]
+        let tsv = TSVCodec.exportAnkiTSV(cards: cards)
+        assertTrue(tsv.contains("#separator:tab"))
+        assertTrue(tsv.contains("білка [EN: squirrel]"))
+        assertTrue(tsv.contains("slovo::fr A1 animals"))
+        assertTrue(tsv.contains("slovo::en B2 my_topic"))
+
+        let reimported = TSVCodec.importSeparatedText(tsv)
+        assertEqual(reimported.count, 2)
+        assertEqual(reimported[0].term, "l'écureuil")
+        assertEqual(reimported[0].translationUA, "білка")
+        assertEqual(reimported[0].englishHint, "squirrel")
+        assertEqual(reimported[0].tags, ["A1", "animals"])
+        assertEqual(reimported[0].language, .french)
+        assertEqual(reimported[1].term, "ubiquitous")
+        assertEqual(reimported[1].tags, ["B2", "my topic"])
+        assertEqual(reimported[1].language, .english)
+
+        // Tag normalization & legacy JSON without tags
+        assertEqual(WordCard.normalizeTags(["#a1", "Colors", "colors", " B2 "]), ["A1", "colors", "B2"])
+        print("✓ TSVCodec & smart tags tests passed")
+    }
+
+    // 5. Legacy v1.0 / v1.1 JSON backward compatibility + fractional ISO-8601 + legacy "mixed" direction
+    do {
+        let decoder = SlovoJSON.makeDecoder()
+        let legacyCardJSON = #"""
+        {
+          "id": "11111111-1111-1111-1111-111111111111",
+          "term": "la maison",
+          "translationUA": "дім",
+          "language": "fr",
+          "repetition": 1,
+          "intervalDays": 1,
+          "easeFactor": 2.5,
+          "dueDate": "2026-12-16T10:00:00.123Z",
+          "reviewCount": 1,
+          "lapseCount": 0,
+          "createdAt": "2026-12-15T10:00:00Z"
+        }
+        """#
+        let decodedCard = try! decoder.decode(WordCard.self, from: Data(legacyCardJSON.utf8))
+        assertEqual(decodedCard.term, "la maison")
+        assertEqual(decodedCard.alternatives, [])
+        assertEqual(decodedCard.tags, [])
+        assertEqual(decodedCard.updatedAt, decodedCard.createdAt)
+
+        let legacySettingsJSON = #"""
+        {
+          "defaultLanguage": "fr",
+          "preferredStudyMode": "typing",
+          "flashcardDirection": "mixed",
+          "autoSpeakOnReveal": true,
+          "showEnglishHintInTyping": true,
+          "hotKeyPreset": "optionSpace",
+          "wifiSyncEnabled": true,
+          "wifiSyncPort": 8472
+        }
+        """#
+        let decodedSettings = try! decoder.decode(AppSettings.self, from: Data(legacySettingsJSON.utf8))
+        assertEqual(decodedSettings.flashcardDirection, .direct, "Legacy 'mixed' direction must safely fall back to .direct")
+        assertEqual(decodedSettings.defaultLanguage, .french)
+        assertEqual(decodedSettings.autoSpeakOnReveal, true)
+
+        let reverseSettingsJSON = #"""
+        { "flashcardDirection": "reverse" }
+        """#
+        let decodedReverse = try! decoder.decode(AppSettings.self, from: Data(reverseSettingsJSON.utf8))
+        assertEqual(decodedReverse.flashcardDirection, .reverse)
+
+        let legacyLogJSON = #"""
+        {
+          "id": "22222222-2222-2222-2222-222222222222",
+          "cardId": "11111111-1111-1111-1111-111111111111",
+          "timestamp": "2026-12-15T10:00:00Z",
+          "grade": 3,
+          "mode": "typing"
+        }
+        """#
+        let decodedLog = try! decoder.decode(ReviewLogEntry.self, from: Data(legacyLogJSON.utf8))
+        assertEqual(decodedLog.mode, .typing)
+        print("✓ Backward-compat JSON & fractional ISO-8601 tests passed")
+    }
+
+    // 6. GameEngine tests (real words only, nil when < 4)
+    do {
+        let c1 = WordCard(term: "l'écureuil", translationUA: "білка", language: .french)
+        let c2 = WordCard(term: "la boulangerie", translationUA: "пекарня", language: .french)
+        let c3 = WordCard(term: "époustouflant", translationUA: "приголомшливий", language: .french)
+
+        let tooSmallPool = [c1, c2, c3]
+        assertTrue(
+            GameEngine.makeChoiceQuestion(for: c1, pool: tooSmallPool, direction: .direct) == nil,
+            "Choice question must return nil with fewer than 4 real cards"
+        )
+
+        let c4 = WordCard(term: "la tarte", translationUA: "пиріг", language: .french)
+        let fullPool = [c1, c2, c3, c4]
+
+        let qDirect = GameEngine.makeChoiceQuestion(for: c1, pool: fullPool, direction: .direct)
+        assertTrue(qDirect != nil)
+        assertEqual(qDirect?.prompt, "l'écureuil")
+        assertEqual(qDirect?.options.count, 4)
+        assertEqual(qDirect?.options[qDirect!.correctIndex], "білка")
+        assertEqual(Set(qDirect!.options).count, 4)
+
+        let qReverse = GameEngine.makeChoiceQuestion(for: c1, pool: fullPool, direction: .reverse)
+        assertTrue(qReverse != nil)
+        assertEqual(qReverse?.prompt, "білка")
+        assertEqual(qReverse?.options[qReverse!.correctIndex], "l'écureuil")
+        assertTrue(Set(qReverse!.options).isSubset(of: Set(fullPool.map(\.term))), "Options must come strictly from user's real cards")
+
+        let matchCards = GameEngine.makeMatchCards(from: fullPool, count: 5)
+        assertEqual(matchCards.count, 4)
+
+        // Leech threshold & weak-word priority selection test
+        var leechCards: [WordCard] = []
+        for i in 0..<3 {
+            leechCards.append(WordCard(
+                term: "hard-\(i)",
+                translationUA: "складне-\(i)",
+                language: .french,
+                repetition: 0,
+                intervalDays: 1.0,
+                easeFactor: 1.3,
+                dueDate: now.addingTimeInterval(-3600),
+                reviewCount: 6,
+                lapseCount: 6
+            ))
+        }
+        assertTrue(leechCards[0].isLeech, "Card with lapseCount >= 5 must be marked as leech")
+        assertTrue(!c1.isLeech, "Fresh card must not be leech")
+
+        var masteredCards: [WordCard] = []
+        for i in 0..<17 {
+            masteredCards.append(WordCard(
+                term: "easy-\(i)",
+                translationUA: "легке-\(i)",
+                language: .french,
+                repetition: 8,
+                intervalDays: 60.0,
+                easeFactor: 2.8,
+                dueDate: Date().addingTimeInterval(86_400 * 60),
+                reviewCount: 8,
+                lapseCount: 0
+            ))
+        }
+        let mixedPool = leechCards + masteredCards
+        let round = GameEngine.selectPracticeRound(from: mixedPool, count: 5, now: now)
+        let leechIDs = Set(leechCards.map(\.id))
+        let pickedLeeches = round.filter { leechIDs.contains($0.id) }.count
+        assertTrue(pickedLeeches >= 2, "Priority round must include weak/leech cards, got \(pickedLeeches)")
+        print("✓ GameEngine priority & Leech tests passed")
+    }
+
+    // 7. WordStore persistence, folder migration & two-way sync merge tests
+    do {
+        let dir1 = FileManager.default.temporaryDirectory.appendingPathComponent("SlovoTests-A-\(UUID().uuidString)", isDirectory: true)
+        let dir2 = FileManager.default.temporaryDirectory.appendingPathComponent("SlovoTests-B-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: dir1)
+            try? FileManager.default.removeItem(at: dir2)
+        }
+
+        let seedStore = WordStore(directoryURL: dir2)
+        let existingInDir2 = seedStore.addCard(term: "serendipity", translationUA: "щасливий випадок", language: .english)
+
+        let store1 = WordStore(directoryURL: dir1)
+        let added = store1.addCard(
+            term: "la boulangerie",
+            translationUA: "пекарня",
+            englishHint: "bakery",
+            example: "Je vais à la boulangerie.",
+            language: .french
+        )
+        assertEqual(store1.cards.count, 1)
+        assertEqual(store1.dueCount(), 1)
+        assertTrue(store1.findExisting(term: "LA BOULANGERIE", language: .french) != nil)
+
+        store1.gradeCard(id: added.id, grade: .good, mode: .flashcard, now: now)
+        store1.settings.autoSpeakOnReveal = false
+        store1.settings.flashcardDirection = .reverse
+        assertEqual(store1.todayReviewedCount(now: now), 1)
+        assertEqual(store1.currentStreakDays(now: now), 1)
+
+        try! store1.changeStorageDirectory(to: dir2)
+        assertEqual(store1.cards.count, 2)
+        assertTrue(store1.cards.contains(where: { $0.id == added.id }))
+        assertTrue(store1.cards.contains(where: { $0.id == existingInDir2.id }))
+        assertTrue(!FileManager.default.fileExists(atPath: dir2.appendingPathComponent("Slovo-iPhone.html").path), "Slovo-iPhone.html must no longer be generated")
+        assertTrue(!FileManager.default.fileExists(atPath: dir1.appendingPathComponent("words.json").path), "Old directory must be cleaned up after move")
+
+        let mobileCard = WordCard(term: "le matin", translationUA: "ранок", language: .french, createdAt: now, updatedAt: now.addingTimeInterval(500))
+        var updatedAdded = store1.cards.first(where: { $0.id == added.id })!
+        updatedAdded.translationUA = "пекарня, булочна"
+        updatedAdded.updatedAt = Date().addingTimeInterval(120)
+
+        let incoming = SyncPayload(
+            cards: [mobileCard, updatedAdded],
+            deletedCardIDs: [existingInDir2.id],
+            reviewLogs: [],
+            settings: nil,
+            serverTimestamp: Date()
+        )
+        let merged = store1.mergeSyncPayload(incoming)
+        assertEqual(merged.cards.count, 2)
+        assertTrue(!merged.cards.contains(where: { $0.id == existingInDir2.id }), "Deleted card must stay deleted")
+        assertEqual(merged.cards.first(where: { $0.id == added.id })?.translationUA, "пекарня, булочна")
+        assertTrue(merged.cards.contains(where: { $0.id == mobileCard.id }))
+        assertEqual(store1.settings.autoSpeakOnReveal, false, "Mobile sync with nil settings must preserve Mac settings")
+        assertEqual(store1.settings.flashcardDirection, .reverse)
+
+        let reloaded = WordStore(directoryURL: dir2)
+        assertEqual(reloaded.cards.count, 2)
+        assertEqual(reloaded.settings.autoSpeakOnReveal, false, "Settings must persist inside words.json")
+        assertEqual(reloaded.settings.flashcardDirection, .reverse)
+        assertTrue(!reloaded.cards.contains(where: { $0.id == existingInDir2.id }))
+
+        // Assert storage folder contains only words.json (plus optional backups/ directory)
+        let dir2Files = (try! FileManager.default.contentsOfDirectory(atPath: dir2.path)).sorted()
+        assertTrue(Set(dir2Files).isSubset(of: ["backups", "words.json"]) && dir2Files.contains("words.json"), "Storage folder must contain only words.json (and optional backups/)")
+        print("✓ WordStore migration & merge tests passed")
+    }
+
+    // 7a. Rolling Daily Backups (max 5 snapshots) & tag filtering test
+    do {
+        let bkDir = FileManager.default.temporaryDirectory.appendingPathComponent("SlovoTests-Backups-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: bkDir) }
+
+        let store = WordStore(directoryURL: bkDir)
+        let first = store.addCard(term: "bleu", translationUA: "синій", tags: ["A1", "colors"], language: .french)
+        assertEqual(store.cards.count, 1)
+
+        // Seed 6 older backup files (total > 5 once today's backup is created)
+        let backupsSubdir = bkDir.appendingPathComponent("backups", isDirectory: true)
+        try! FileManager.default.createDirectory(at: backupsSubdir, withIntermediateDirectories: true)
+        for day in 1...6 {
+            let url = backupsSubdir.appendingPathComponent(String(format: "words_2026-11-%02d.json", day))
+            try! Data("{}".utf8).write(to: url)
+        }
+
+        // Second write triggers daily backup of pre-edit 1-card snapshot and prunes to 5
+        _ = store.addCard(term: "rouge", translationUA: "червоний", tags: ["colors"], language: .french)
+        let todayName = WordStore.backupFilename(for: Date())
+        let todayURL = backupsSubdir.appendingPathComponent(todayName)
+        assertTrue(FileManager.default.fileExists(atPath: todayURL.path), "Daily backup file must be created")
+
+        let snapshotBeforeThird = try! SlovoJSON.makeDecoder().decode(SyncPayload.self, from: try! Data(contentsOf: todayURL))
+        assertEqual(snapshotBeforeThird.cards.count, 1, "Daily backup must contain pre-edit 1-card snapshot")
+        assertEqual(snapshotBeforeThird.cards[0].id, first.id)
+
+        // Third edit on same day must NOT overwrite today's morning snapshot
+        _ = store.addCard(term: "le chat", translationUA: "кіт", tags: ["A1", "animals"], language: .french)
+        let snapshotAfterThird = try! SlovoJSON.makeDecoder().decode(SyncPayload.self, from: try! Data(contentsOf: todayURL))
+        assertEqual(snapshotAfterThird.cards.count, 1, "Same-day edits must preserve first daily backup snapshot")
+
+        let backupFiles = (try! FileManager.default.contentsOfDirectory(atPath: backupsSubdir.path)).sorted()
+        assertEqual(backupFiles.count, WordStore.maxDailyBackups, "backups/ must be pruned to strictly 5 files")
+        assertTrue(backupFiles.contains(todayName), "Newest daily backup must be kept")
+        assertTrue(!backupFiles.contains("words_2026-11-01.json"), "Oldest backup must be pruned")
+
+        // Tag queries
+        assertEqual(store.allTags, ["A1", "animals", "colors"])
+        assertEqual(store.dueCards(tag: "colors").count, 2)
+        assertEqual(store.dueCards(tag: "animals").count, 1)
+        assertEqual(store.dueCount(filter: .language(.french), tag: "A1"), 2)
+        print("✓ Rolling daily backups (max 5) & tag query tests passed")
+    }
+
+    // 7b. Legacy 7-file folder consolidation test (including obsolete Slovo-iPhone.html)
+    do {
+        let legacyDir = FileManager.default.temporaryDirectory.appendingPathComponent("SlovoTests-Legacy7-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: legacyDir) }
+        try! FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+
+        let keptCard = WordCard(term: "un croissant", translationUA: "круасан", language: .french, createdAt: now)
+        let deletedCard = WordCard(term: "obsolete", translationUA: "застарілий", language: .english, createdAt: now)
+        let review = ReviewLogEntry(cardId: keptCard.id, timestamp: now, grade: .good, mode: .flashcard)
+        let legacySettings = AppSettings(defaultLanguage: .english, flashcardDirection: .reverse, autoSpeakOnReveal: false)
+
+        let enc = SlovoJSON.makeEncoder()
+        try! enc.encode([keptCard, deletedCard]).write(to: legacyDir.appendingPathComponent("words.json"))
+        try! enc.encode([keptCard]).write(to: legacyDir.appendingPathComponent("words.backup.json"))
+        try! enc.encode([review]).write(to: legacyDir.appendingPathComponent("reviews.json"))
+        try! enc.encode([deletedCard.id]).write(to: legacyDir.appendingPathComponent("deleted_ids.json"))
+        try! enc.encode(legacySettings).write(to: legacyDir.appendingPathComponent("settings.json"))
+        try! Data("{}".utf8).write(to: legacyDir.appendingPathComponent("game_stats.json"))
+        try! Data("<html>legacy</html>".utf8).write(to: legacyDir.appendingPathComponent("Slovo-iPhone.html"))
+
+        let migrated = WordStore(directoryURL: legacyDir)
+        assertEqual(migrated.cards.count, 1, "Deleted card must be excluded during legacy migration")
+        assertEqual(migrated.cards[0].term, "un croissant")
+        assertEqual(migrated.reviewLogs.count, 1)
+        assertEqual(migrated.settings.defaultLanguage, .english)
+        assertEqual(migrated.settings.flashcardDirection, .reverse)
+
+        let filesAfter = (try! FileManager.default.contentsOfDirectory(atPath: legacyDir.path)).sorted()
+        assertEqual(filesAfter, ["backups", "words.json"], "All legacy sidecars including Slovo-iPhone.html must be removed while keeping backups/")
+        print("✓ Legacy 7-file folder consolidation test passed")
+    }
+
+    // 7c. Portable JSON export/import tests (SyncPayload + legacy [WordCard] + invalid JSON)
+    do {
+        let dirA = FileManager.default.temporaryDirectory.appendingPathComponent("SlovoTests-ExpA-\(UUID().uuidString)", isDirectory: true)
+        let dirB = FileManager.default.temporaryDirectory.appendingPathComponent("SlovoTests-ExpB-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+
+        let storeA = WordStore(directoryURL: dirA)
+        storeA.settings.defaultLanguage = .english
+        storeA.settings.flashcardDirection = .reverse
+        let c1 = storeA.addCard(term: "bonjour", translationUA: "добрий день", language: .french)
+        let c2 = storeA.addCard(term: "ubiquitous", translationUA: "всюдисущий", language: .english)
+        storeA.gradeCard(id: c1.id, grade: .good, mode: .flashcard, now: now)
+
+        let exportedData = try! storeA.exportPortableJSON()
+        let exportedDecoded = try! SlovoJSON.makeDecoder().decode(SyncPayload.self, from: exportedData)
+        assertTrue(exportedDecoded.settings == nil, "Portable JSON export must omit Mac settings")
+        assertEqual(exportedDecoded.cards.count, 2)
+
+        let storeB = WordStore(directoryURL: dirB)
+        storeB.settings.defaultLanguage = .french
+        storeB.settings.flashcardDirection = .direct
+        let changedCount = try! storeB.importPortableJSON(exportedData)
+        assertEqual(changedCount, 2, "Importing 2 new cards should return 2")
+        assertEqual(storeB.cards.count, 2)
+        assertEqual(storeB.settings.defaultLanguage, .french, "Portable import must preserve local settings")
+        assertEqual(storeB.settings.flashcardDirection, .direct)
+
+        // Update c2 with newer timestamp and re-import
+        var updatedC2 = c2
+        updatedC2.translationUA = "всюдисущий, поширений"
+        updatedC2.updatedAt = Date().addingTimeInterval(300)
+        let updatePayload = SyncPayload(cards: [updatedC2], deletedCardIDs: [], reviewLogs: [], settings: nil)
+        let updatedCount = try! storeB.importPortableJSON(try! SlovoJSON.makeEncoder().encode(updatePayload))
+        assertEqual(updatedCount, 1, "Re-importing 1 newer card should return 1")
+        assertEqual(storeB.cards.first(where: { $0.id == c2.id })?.translationUA, "всюдисущий, поширений")
+
+        // Legacy bare [WordCard] array import
+        let legacyArrayCard = WordCard(term: "merci", translationUA: "дякую", language: .french)
+        let legacyArrayData = try! SlovoJSON.makeEncoder().encode([legacyArrayCard])
+        let legacyCount = try! storeB.importPortableJSON(legacyArrayData)
+        assertEqual(legacyCount, 1)
+        assertEqual(storeB.cards.count, 3)
+
+        // Invalid JSON must throw
+        var threw = false
+        do {
+            _ = try storeB.importPortableJSON(Data("not valid json".utf8))
+        } catch {
+            threw = true
+        }
+        assertTrue(threw, "Invalid JSON import must throw")
+        print("✓ Portable JSON export/import tests passed")
+    }
+
+    // 8. Scriptable iPhone script (ios-scriptable/Slovo.js) syntax & quote-safety tests via JavaScriptCore
+    do {
+        let scriptURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("ios-scriptable/Slovo.js")
+        let scriptSource = try! String(contentsOf: scriptURL, encoding: .utf8)
+
+        let expectedHeader = """
+        // Variables used by Scriptable.
+        // These must be at the very top of the file. Do not edit.
+        // icon-color: deep-blue; icon-glyph: book;
+        """
+        assertTrue(scriptSource.hasPrefix(expectedHeader), "Slovo.js must start with exact Scriptable metadata header")
+
+        let ctx = JSContext()!
+        var jsError: String?
+        ctx.exceptionHandler = { _, exc in
+            jsError = exc?.toString() ?? "Unknown JS exception"
+        }
+
+        // 8a. Syntax-check outer Scriptable file without executing main()
+        _ = ctx.evaluateScript("(function() {\n" + scriptSource + "\n});")
+        assertTrue(jsError == nil, "Outer Slovo.js syntax error: \(jsError ?? "")")
+
+        // 8b. Load definitions (strip trailing main(); call) and render HTML with tricky quotes/apostrophes/$
+        let loadable = scriptSource.replacingOccurrences(of: "\nmain();\n", with: "\n")
+        _ = ctx.evaluateScript(loadable)
+        assertTrue(jsError == nil, "Loading Slovo.js definitions failed: \(jsError ?? "")")
+
+        let testCards = [
+            WordCard(term: "un croissant", translationUA: "круасан", tags: ["A1", "food"], language: .french),
+            WordCard(term: "l'écureuil", translationUA: "білка ($& \"$1\")", englishHint: "squirrel", tags: ["animals"], language: .french)
+        ]
+        let payload = SyncPayload(cards: testCards, deletedCardIDs: [], reviewLogs: [])
+        let payloadJSON = String(data: try! SlovoJSON.makeEncoder().encode(payload), encoding: .utf8)!
+        let payloadArg = payloadJSON.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "'", with: "\\'")
+        let htmlVal = ctx.evaluateScript("buildHTML(JSON.parse('\(payloadArg)'))")
+        assertTrue(jsError == nil, "buildHTML execution failed: \(jsError ?? "")")
+        let html = htmlVal?.toString() ?? ""
+        assertTrue(!html.isEmpty, "buildHTML must return non-empty HTML")
+        assertTrue(!html.contains("/*__SLOVO_BOOT__*/"), "Boot marker /*__SLOVO_BOOT__*/ must be replaced")
+        assertTrue(html.contains("window.__SLOVO_INITIAL_PAYLOAD__"), "Boot script must inject initial payload")
+        assertTrue(html.contains("revealStudyCard("), "HTML must use revealStudyCard helper")
+        assertTrue(html.contains("speakCard("), "HTML must use speakCard helper")
+        assertTrue(html.contains("insertAccentIdx("), "HTML must use index-based insertAccentIdx")
+        assertTrue(html.contains("insertSpellAccentIdx("), "HTML must use index-based insertSpellAccentIdx")
+        assertTrue(!html.contains("onclick='speak("), "No inline single-quoted speak handlers allowed")
+        assertTrue(!html.contains("insertAccent('${"), "No inline character interpolation in insertAccent")
+        assertTrue(!html.contains("insertSpellAccent('${"), "No inline character interpolation in insertSpellAccent")
+        assertTrue(html.contains("l'écureuil"), "Embedded card term must survive serialization")
+        assertTrue(html.contains("$&"), "Literal $& in translation must not be corrupted by replace()")
+
+        // 8c. Extract inner <script>...</script> from rendered HTML, syntax-check it,
+        // and verify ZERO inline `state.` references + every inline handler exists on window
+        guard let scriptOpen = html.range(of: "<script>"),
+              let scriptClose = html.range(of: "</script>", range: scriptOpen.upperBound..<html.endIndex) else {
+            assertTrue(false, "Rendered HTML must contain <script>...</script>")
+            exit(1)
+        }
+        let innerJS = String(html[scriptOpen.upperBound..<scriptClose.lowerBound])
+        let innerCtx = JSContext()!
+        var innerError: String?
+        innerCtx.exceptionHandler = { _, exc in
+            innerError = exc?.toString() ?? "Unknown inner JS exception"
+        }
+        _ = innerCtx.evaluateScript("(function() {\n" + innerJS + "\n});")
+        assertTrue(innerError == nil, "Inner WebView <script> syntax error: \(innerError ?? "")")
+
+        // 8d. Mock minimal DOM, execute inner script across all tabs/games/modal,
+        // assert zero inline `state.` handlers, all referenced functions exist on window, and NFC spelling matches
+        let domAuditScript = #"""
+        (function() {
+          var capturedHTML = [];
+          function makeEl(id) {
+            return {
+              id: id,
+              value: "",
+              textContent: "",
+              style: {},
+              classList: { add: function(){}, remove: function(){}, toggle: function(){} },
+              setAttribute: function(){},
+              setSelectionRange: function(){},
+              focus: function(){},
+              remove: function(){},
+              appendChild: function(){},
+              _inner: ""
+            };
+          }
+          var els = {};
+          function getEl(id) {
+            if (!els[id]) {
+              var e = makeEl(id);
+              Object.defineProperty(e, "innerHTML", {
+                get: function() { return this._inner; },
+                set: function(v) { this._inner = String(v || ""); capturedHTML.push(this._inner); }
+              });
+              els[id] = e;
+            }
+            return els[id];
+          }
+          globalThis.window = globalThis;
+          globalThis.document = {
+            activeElement: null,
+            hidden: false,
+            documentElement: makeEl("html"),
+            getElementById: getEl,
+            querySelector: function() { return null; },
+            querySelectorAll: function() { return []; },
+            createElement: function() { return makeEl("tmp"); },
+            addEventListener: function() {}
+          };
+          globalThis.addEventListener = function() {};
+          globalThis.setTimeout = function() { return 1; };
+          globalThis.clearTimeout = function() {};
+          globalThis.speechSynthesis = { cancel: function(){}, speak: function(){}, getVoices: function(){ return []; } };
+          globalThis.SpeechSynthesisUtterance = function(t) { this.text = t; };
+        })();
+        """#
+        // Extract optional boot script right before main <script>
+        var bootJS = ""
+        if let bootOpen = html.range(of: "<script id=\"slovo-boot\">"),
+           let bootClose = html.range(of: "</script>", range: bootOpen.upperBound..<html.endIndex) {
+            bootJS = String(html[bootOpen.upperBound..<bootClose.lowerBound])
+        }
+        _ = innerCtx.evaluateScript(domAuditScript)
+        _ = innerCtx.evaluateScript(bootJS)
+        _ = innerCtx.evaluateScript(innerJS)
+        assertTrue(innerError == nil, "Executing inner WebView script with DOM mock failed: \(innerError ?? "")")
+
+        let auditCheck = #"""
+        (function() {
+          window.switchTab("add");
+          window.switchTab("study");
+          window.switchTab("games");
+          window.selectGame("pairs");
+          window.selectGame("choice");
+          window.selectGame("spelling");
+          window.switchTab("dict");
+          var htmlSamples = [];
+          var appEl = document.getElementById("app");
+          htmlSamples.push(appEl.innerHTML);
+          window.switchTab("add"); htmlSamples.push(appEl.innerHTML);
+          window.toggleAddTagsSection(); htmlSamples.push(appEl.innerHTML);
+          window.switchTab("study"); htmlSamples.push(appEl.innerHTML);
+          window.switchTab("games");
+          window.selectGame("pairs"); htmlSamples.push(appEl.innerHTML);
+          window.selectGame("choice"); htmlSamples.push(appEl.innerHTML);
+          window.selectGame("spelling"); htmlSamples.push(appEl.innerHTML);
+          window.switchTab("dict"); htmlSamples.push(appEl.innerHTML);
+          var firstCardIdMatch = appEl.innerHTML.match(/openEditModal\('([^']+)'\)/);
+          if (firstCardIdMatch && firstCardIdMatch[1]) {
+            window.openEditModal(firstCardIdMatch[1]);
+          }
+          var modalEl = document.getElementById("modalRoot");
+          htmlSamples.push(modalEl.innerHTML);
+          htmlSamples.push(document.getElementById("tabBar").innerHTML);
+
+          var attrRx = /\bon(?:click|input|keydown|change)\s*=\s*"([^"]*)"/g;
+          var callRx = /\b([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(/g;
+          var allowed = { "if": true, "encodeURIComponent": true, "String": true };
+          var errors = [];
+          for (var i = 0; i < htmlSamples.length; i++) {
+            var s = htmlSamples[i] || "";
+            var m;
+            while ((m = attrRx.exec(s)) !== null) {
+              var code = m[1];
+              if (/\bstate\./.test(code)) {
+                errors.push("Inline handler references private state.: " + code);
+              }
+              callRx.lastIndex = 0;
+              var cm;
+              while ((cm = callRx.exec(code)) !== null) {
+                var fn = cm[1];
+                if (!allowed[fn] && typeof window[fn] !== "function") {
+                  errors.push("Missing window handler " + fn + " in: " + code);
+                }
+              }
+            }
+          }
+          // Verify NFD spelling check matches NFC card
+          var nfdSpell = "l'e\u0301cureuil";
+          window.switchTab("games");
+          window.selectGame("spelling");
+          var input = document.getElementById("spellInput");
+          if (input) input.value = nfdSpell;
+          window.onSpellInput(nfdSpell);
+          window.checkSpellAnswer();
+          var resultHTML = document.getElementById("app").innerHTML;
+          if (!resultHTML.includes("Точний збіг") && !resultHTML.includes("Спробуй ще раз")) {
+            errors.push("Spelling check did not render feedback banner after onSpellInput + checkSpellAnswer");
+          }
+          return JSON.stringify(errors);
+        })();
+        """#
+        let auditOut = innerCtx.evaluateScript(auditCheck)?.toString() ?? "[]"
+        assertTrue(innerError == nil, "DOM audit execution failed: \(innerError ?? "")")
+        assertEqual(auditOut, "[]", "Slovo.js inline handler audit failed: \(auditOut)")
+
+        print("✓ Scriptable Slovo.js syntax, IIFE handler scope & NFC spelling tests passed (JavaScriptCore)")
+
+        // 9. Android shared UI sync & SlovoAndroid bridge audit (JavaScriptCore)
+        let mobileSrcURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("mobile-web/index.html")
+        let androidAssetURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("android/app/src/main/assets/index.html")
+        let mobileSrc = try! String(contentsOf: mobileSrcURL, encoding: .utf8)
+        let androidAsset = try! String(contentsOf: androidAssetURL, encoding: .utf8)
+        assertEqual(androidAsset, mobileSrc, "android assets/index.html must match mobile-web/index.html")
+
+        guard let aScriptOpen = androidAsset.range(of: "<script>"),
+              let aScriptClose = androidAsset.range(of: "</script>", range: aScriptOpen.upperBound..<androidAsset.endIndex) else {
+            assertTrue(false, "Android HTML must contain main <script>...</script>")
+            exit(1)
+        }
+        let aInnerJS = String(androidAsset[aScriptOpen.upperBound..<aScriptClose.lowerBound])
+        let aCtx = JSContext()!
+        var aError: String?
+        aCtx.exceptionHandler = { _, exc in
+            aError = exc?.toString() ?? "Unknown Android JS exception"
+        }
+        _ = aCtx.evaluateScript(domAuditScript)
+        let mockAndroidBridge = #"""
+        globalThis.__savedCount = 0;
+        globalThis.SlovoAndroid = {
+          readDatabaseJson: function() { return JSON.stringify({ cards: [], deletedCardIDs: [], reviewLogs: [], settings: null }); },
+          saveDatabaseJson: function(s) { globalThis.__savedCount++; return true; },
+          speak: function() {},
+          translateAsync: function() {},
+          requestImportFile: function() {},
+          requestExportFile: function() {}
+        };
+        """#
+        _ = aCtx.evaluateScript(mockAndroidBridge)
+        _ = aCtx.evaluateScript(aInnerJS)
+        assertTrue(aError == nil, "Android UI boot failed: \(aError ?? "")")
+
+        let aAudit = #"""
+        (function() {
+          var errors = [];
+          window.switchTab("dict");
+          var dictHTML = document.getElementById("app").innerHTML;
+          if (!dictHTML.includes("triggerAndroidImport()") || !dictHTML.includes("triggerAndroidExport(")) {
+            errors.push("Android dictionary must render Import/Export controls");
+          }
+          window.__onAndroidImportComplete({
+            ok: true,
+            changed: 1,
+            payload: {
+              cards: [{ id: "AN1", term: "bonjour", translationUA: "добрий день", language: "fr", tags: ["A1"], createdAt: "2026-12-19T10:00:00Z", updatedAt: "2026-12-19T10:00:00Z" }],
+              deletedCardIDs: [],
+              reviewLogs: []
+            }
+          });
+          if (!document.getElementById("app").innerHTML.includes("bonjour")) {
+            errors.push("Android import callback did not update rendered dictionary");
+          }
+          if (typeof window.triggerAndroidImport !== "function" || typeof window.triggerAndroidExport !== "function") {
+            errors.push("Android import/export window handlers missing");
+          }
+          if (typeof window.__flushPendingSave !== "function" || typeof window.__closeModalIfOpen !== "function") {
+            errors.push("Android lifecycle window hooks missing");
+          }
+          return JSON.stringify(errors);
+        })();
+        """#
+        let aAuditOut = aCtx.evaluateScript(aAudit)?.toString() ?? "[]"
+        assertTrue(aError == nil, "Android bridge audit execution failed: \(aError ?? "")")
+        assertEqual(aAuditOut, "[]", "Android bridge audit failed: \(aAuditOut)")
+        print("✓ Android shared UI sync & SlovoAndroid bridge tests passed (JavaScriptCore)")
+    }
+
+    print("ALL TESTS PASSED")
+}
+
+await runAllTests()

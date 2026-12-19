@@ -1,0 +1,185 @@
+import SlovoCore
+import SwiftUI
+
+struct CardEditorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    @ObservedObject var store: WordStore
+    @ObservedObject var speech: SpeechService
+    let existingCard: WordCard?
+
+    @State private var term: String = ""
+    @State private var translationUA: String = ""
+    @State private var englishHint: String = ""
+    @State private var example: String = ""
+    @State private var selectedTags: [String] = []
+    @State private var customTagInput: String = ""
+    @State private var language: StudyLanguage = .french
+    @State private var isTranslating: Bool = false
+
+    private var canSave: Bool {
+        !term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !translationUA.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text(existingCard == nil ? "Нове слово" : "Редагувати картку")
+                    .font(.title3.bold())
+                Spacer()
+                PillSegmentedControl(
+                    options: StudyLanguage.allCases,
+                    selection: $language,
+                    label: { "\($0.flag) \($0.title)" },
+                    fontSize: 12,
+                    horizontalPadding: 10,
+                    verticalPadding: 5
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Слово або фраза")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                HStack {
+                    TextField("Слово...", text: $term)
+                        .textFieldStyle(.roundedBorder)
+                    Button {
+                        speech.speak(term, language: language)
+                    } label: {
+                        Image(systemName: "speaker.wave.2")
+                    }
+                    .disabled(term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Button {
+                        Task { await autoTranslate() }
+                    } label: {
+                        if isTranslating {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("Автопереклад")
+                        }
+                    }
+                    .disabled(term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isTranslating)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Український переклад 🇺🇦")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                TextField("Переклад...", text: $translationUA)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            if language.supportsEnglishBridgeHint {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Англійська підказка 🇬🇧 (необов'язково)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    TextField("English hint...", text: $englishHint)
+                        .textFieldStyle(.roundedBorder)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Приклад або нотатка (необов'язково)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                TextField("Приклад у реченні...", text: $example)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Теги (необов'язково)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                TagPickerBar(
+                    selectedTags: $selectedTags,
+                    customInput: $customTagInput,
+                    existingTags: store.allTags
+                )
+            }
+
+            Spacer()
+
+            HStack {
+                if let existing = existingCard {
+                    Button("Скинути прогрес") {
+                        store.resetProgress(id: existing.id)
+                        dismiss()
+                    }
+                    .foregroundStyle(.orange)
+                }
+                Spacer()
+                Button("Скасувати") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button(existingCard == nil ? "Додати" : "Зберегти") {
+                    save()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canSave)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 470, height: 440)
+        .onAppear {
+            if let card = existingCard {
+                term = card.term
+                translationUA = card.translationUA
+                englishHint = card.englishHint ?? ""
+                example = card.example ?? ""
+                selectedTags = card.tags
+                language = card.language
+            } else {
+                language = store.settings.defaultLanguage
+            }
+        }
+    }
+
+    @MainActor
+    private func autoTranslate() async {
+        let clean = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        isTranslating = true
+        defer { isTranslating = false }
+
+        if let res = await TranslationService.translate(text: clean, source: language) {
+            translationUA = res.translationUA
+            if language.supportsEnglishBridgeHint, let en = res.englishHint {
+                englishHint = en
+            }
+        }
+    }
+
+    private func save() {
+        guard canSave else { return }
+        let finalTags = TagPickerBar.mergedTags(selected: selectedTags, pendingInput: customTagInput)
+        if var card = existingCard {
+            card.term = term.trimmingCharacters(in: .whitespacesAndNewlines)
+            card.translationUA = translationUA.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanHint = englishHint.trimmingCharacters(in: .whitespacesAndNewlines)
+            card.englishHint = (language.supportsEnglishBridgeHint && !cleanHint.isEmpty) ? cleanHint : nil
+            let cleanEx = example.trimmingCharacters(in: .whitespacesAndNewlines)
+            card.example = cleanEx.isEmpty ? nil : cleanEx
+            card.tags = finalTags
+            card.language = language
+            store.updateCard(card)
+        } else {
+            store.addCard(
+                term: term,
+                translationUA: translationUA,
+                englishHint: language.supportsEnglishBridgeHint ? englishHint : nil,
+                example: example,
+                tags: finalTags,
+                language: language
+            )
+        }
+        dismiss()
+    }
+}

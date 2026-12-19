@@ -1,0 +1,613 @@
+package com.slovo.app;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.text.Normalizer;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Pure Java 11 local storage engine for Android (zero Android SDK imports for easy JVM testing).
+ * Keeps a single words.json plus up to 5 rolling daily snapshots in backups/.
+ */
+public final class SlovoStorageEngine {
+    public static final String DB_FILENAME = "words.json";
+    public static final String BACKUPS_DIR = "backups";
+    public static final int MAX_DAILY_BACKUPS = 5;
+    private static final int STUDY_DAY_ROLLOVER_HOUR = 4;
+
+    private static final Pattern BACKUP_FILE_PATTERN = Pattern.compile("^words_\\d{4}-\\d{2}-\\d{2}\\.json$");
+    private static final Pattern EN_HINT_SUFFIX_PATTERN = Pattern.compile("\\s*\\[EN:\\s*([^\\]]+)\\]\\s*$");
+    private static final Pattern FRENCH_DIACRITICS_PATTERN = Pattern.compile("[éèêëàâäçùûüôöîïÿœæÉÈÊËÀÂÄÇÙÛÜÔÖÎÏŸŒÆ]");
+    private static final Set<String> CEFR_TAGS = new HashSet<>(Arrays.asList("A1", "A2", "B1", "B2", "C1", "C2"));
+    private static final List<String> FRENCH_PREFIXES = Arrays.asList(
+            "le ", "la ", "les ", "un ", "une ", "des ", "du ", "au ", "aux ",
+            "l'", "d'", "s'", "qu'", "c'est ", "se ", "ne ", "avoir ", "être "
+    );
+
+    public static final class ImportResult {
+        public final int changedCount;
+        public final Map<String, Object> mergedPayload;
+
+        public ImportResult(int changedCount, Map<String, Object> mergedPayload) {
+            this.changedCount = changedCount;
+            this.mergedPayload = mergedPayload;
+        }
+    }
+
+    private final File storageDir;
+    private final File wordsFile;
+    private int lastPersistedCardCount;
+
+    public SlovoStorageEngine(File storageDir) {
+        this.storageDir = storageDir;
+        this.wordsFile = new File(storageDir, DB_FILENAME);
+        if (!storageDir.exists()) {
+            storageDir.mkdirs();
+        }
+        if (wordsFile.exists()) {
+            try {
+                Map<String, Object> existing = parsePayloadOrEmpty(readUtf8(wordsFile));
+                this.lastPersistedCardCount = asList(existing.get("cards")).size();
+            } catch (Exception e) {
+                this.lastPersistedCardCount = 0;
+            }
+        } else {
+            this.lastPersistedCardCount = 0;
+        }
+    }
+
+    public synchronized String readDatabaseJson() {
+        if (!wordsFile.exists()) {
+            return SlovoJson.stringifyPretty(emptyPayload());
+        }
+        try {
+            Map<String, Object> normalized = parsePayloadOrEmpty(readUtf8(wordsFile));
+            return SlovoJson.stringifyPretty(normalized);
+        } catch (Exception e) {
+            return SlovoJson.stringifyPretty(emptyPayload());
+        }
+    }
+
+    public synchronized boolean saveFromUiJson(String rawJson) {
+        try {
+            Map<String, Object> normalized = parsePayloadOrEmpty(rawJson);
+            normalized.put("settings", null);
+            normalized.put("serverTimestamp", Instant.now().toString());
+            persistAtomic(normalized, LocalDateTime.now());
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public synchronized String exportPortableJson() {
+        Map<String, Object> payload = loadCurrentPayload();
+        payload.put("settings", null);
+        payload.put("serverTimestamp", Instant.now().toString());
+        return SlovoJson.stringifyPretty(payload) + "\n";
+    }
+
+    public synchronized int currentCardCount() {
+        return asList(loadCurrentPayload().get("cards")).size();
+    }
+
+    public synchronized String exportAnkiTsv() {
+        Map<String, Object> payload = loadCurrentPayload();
+        List<Object> cards = asList(payload.get("cards"));
+        StringBuilder sb = new StringBuilder();
+        sb.append("#separator:tab\n");
+        sb.append("#html:false\n");
+        sb.append("#tags column:5\n");
+
+        for (Object item : cards) {
+            Map<String, Object> card = asMap(item);
+            if (card == null) continue;
+            String term = sanitizeTsvField(asString(card.get("term"), ""));
+            String back = sanitizeTsvField(asString(card.get("translationUA"), ""));
+            String lang = asString(card.get("language"), "fr");
+            String enHint = asString(card.get("englishHint"), "");
+            if ("fr".equals(lang) && !enHint.trim().isEmpty()) {
+                back = back + " [EN: " + sanitizeTsvField(enHint) + "]";
+            }
+            String example = sanitizeTsvField(asString(card.get("example"), ""));
+            List<String> tagTokens = new ArrayList<>();
+            tagTokens.add("slovo::" + lang);
+            for (String tag : normalizeTags(asList(card.get("tags")))) {
+                tagTokens.add(sanitizeTsvField(tag).replace(' ', '_'));
+            }
+            sb.append(term).append('\t')
+              .append(back).append('\t')
+              .append(example).append('\t')
+              .append(lang).append('\t')
+              .append(String.join(" ", tagTokens))
+              .append('\n');
+        }
+        return sb.toString();
+    }
+
+    public synchronized ImportResult importContent(String rawContent, String filenameHint) {
+        if (rawContent == null || rawContent.trim().isEmpty()) {
+            throw new IllegalArgumentException("Файл порожній");
+        }
+        String trimmed = rawContent.trim();
+        String lowerName = filenameHint == null ? "" : filenameHint.toLowerCase(Locale.ROOT);
+        boolean looksLikeJson = lowerName.endsWith(".json") || trimmed.startsWith("{") || trimmed.startsWith("[");
+        if (looksLikeJson) {
+            return importJson(trimmed);
+        }
+        return importSeparatedText(rawContent);
+    }
+
+    public synchronized ImportResult importJson(String rawJson) {
+        Map<String, Object> local = loadCurrentPayload();
+        Map<String, Object> incoming = parsePayloadOrEmpty(rawJson);
+
+        Set<String> deletedSet = new LinkedHashSet<>();
+        for (Object id : asList(local.get("deletedCardIDs"))) {
+            String s = asString(id, "").trim();
+            if (!s.isEmpty()) deletedSet.add(s);
+        }
+        for (Object id : asList(incoming.get("deletedCardIDs"))) {
+            String s = asString(id, "").trim();
+            if (!s.isEmpty()) deletedSet.add(s);
+        }
+
+        Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
+        for (Object item : asList(local.get("cards"))) {
+            Map<String, Object> card = normalizeCard(asMap(item));
+            if (card == null) continue;
+            String id = asString(card.get("id"), "");
+            if (!deletedSet.contains(id)) {
+                byId.put(id, card);
+            }
+        }
+
+        int changedCount = 0;
+        for (Object item : asList(incoming.get("cards"))) {
+            Map<String, Object> remote = normalizeCard(asMap(item));
+            if (remote == null) continue;
+            String id = asString(remote.get("id"), "");
+            if (deletedSet.contains(id)) continue;
+
+            Map<String, Object> existing = byId.get(id);
+            if (existing == null) {
+                byId.put(id, remote);
+                changedCount++;
+            } else {
+                Instant remoteTime = parseInstantSafe(asString(remote.get("updatedAt"), ""));
+                Instant localTime = parseInstantSafe(asString(existing.get("updatedAt"), ""));
+                if (remoteTime.isAfter(localTime)) {
+                    byId.put(id, remote);
+                    changedCount++;
+                }
+            }
+        }
+
+        List<Map<String, Object>> mergedCards = new ArrayList<>(byId.values());
+        mergedCards.sort((a, b) -> {
+            Instant ib = parseInstantSafe(asString(b.get("createdAt"), ""));
+            Instant ia = parseInstantSafe(asString(a.get("createdAt"), ""));
+            return ib.compareTo(ia);
+        });
+
+        Map<String, Map<String, Object>> logsById = new LinkedHashMap<>();
+        for (Object item : asList(local.get("reviewLogs"))) {
+            Map<String, Object> log = asMap(item);
+            if (log != null) {
+                String id = asString(log.get("id"), "");
+                if (!id.isEmpty()) logsById.put(id, log);
+            }
+        }
+        for (Object item : asList(incoming.get("reviewLogs"))) {
+            Map<String, Object> log = asMap(item);
+            if (log != null) {
+                String id = asString(log.get("id"), "");
+                if (!id.isEmpty()) logsById.put(id, log);
+            }
+        }
+        List<Map<String, Object>> mergedLogs = new ArrayList<>(logsById.values());
+        mergedLogs.sort(Comparator.comparing(a -> parseInstantSafe(asString(a.get("timestamp"), ""))));
+
+        Map<String, Object> merged = new LinkedHashMap<>();
+        merged.put("cards", mergedCards);
+        merged.put("deletedCardIDs", new ArrayList<>(deletedSet));
+        merged.put("reviewLogs", mergedLogs);
+        merged.put("settings", null);
+        merged.put("serverTimestamp", Instant.now().toString());
+
+        persistAtomic(merged, LocalDateTime.now());
+        return new ImportResult(changedCount, merged);
+    }
+
+    public synchronized ImportResult importSeparatedText(String content) {
+        Map<String, Object> local = loadCurrentPayload();
+        List<Map<String, Object>> cards = new ArrayList<>();
+        Set<String> existingKeys = new HashSet<>();
+        for (Object item : asList(local.get("cards"))) {
+            Map<String, Object> card = normalizeCard(asMap(item));
+            if (card == null) continue;
+            cards.add(card);
+            existingKeys.add(duplicateKey(asString(card.get("term"), ""), asString(card.get("language"), "fr")));
+        }
+
+        int addedCount = 0;
+        String[] lines = content.split("\\r?\\n");
+        for (String rawLine : lines) {
+            String line = rawLine.trim();
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            String sep = line.contains("\t") ? "\t" : ";";
+            String[] cols = line.split(Pattern.quote(sep), -1);
+            if (cols.length < 2) continue;
+
+            String term = toNFC(cols[0]).trim();
+            String rawBack = toNFC(cols[1]).trim();
+            if (term.isEmpty() || rawBack.isEmpty()) continue;
+
+            String[] backParts = extractEnglishHint(rawBack);
+            String translationUA = backParts[0];
+            String englishHint = backParts[1];
+            String example = (cols.length > 2 && !cols[2].trim().isEmpty()) ? toNFC(cols[2]).trim() : null;
+
+            String lang = "fr";
+            if (cols.length > 3 && ("fr".equalsIgnoreCase(cols[3].trim()) || "en".equalsIgnoreCase(cols[3].trim()))) {
+                lang = cols[3].trim().toLowerCase(Locale.ROOT);
+            } else {
+                lang = detectLanguage(term);
+            }
+
+            List<String> tags = new ArrayList<>();
+            if (cols.length > 4 && !cols[4].trim().isEmpty()) {
+                String[] rawTags = cols[4].trim().split("[\\s,]+");
+                List<String> filtered = new ArrayList<>();
+                for (String token : rawTags) {
+                    if (!token.toLowerCase(Locale.ROOT).startsWith("slovo::")) {
+                        filtered.add(token.replace('_', ' '));
+                    }
+                }
+                tags = normalizeTags(filtered);
+            }
+
+            String key = duplicateKey(term, lang);
+            if (existingKeys.contains(key)) continue;
+            existingKeys.add(key);
+
+            String nowIso = Instant.now().toString();
+            Map<String, Object> card = new LinkedHashMap<>();
+            card.put("id", UUID.randomUUID().toString().toUpperCase(Locale.ROOT));
+            card.put("term", term);
+            card.put("translationUA", translationUA);
+            card.put("englishHint", "fr".equals(lang) ? englishHint : null);
+            card.put("example", example);
+            card.put("alternatives", new ArrayList<String>());
+            card.put("tags", tags);
+            card.put("language", lang);
+            card.put("repetition", 0);
+            card.put("intervalDays", 0.0);
+            card.put("easeFactor", 2.5);
+            card.put("dueDate", nowIso);
+            card.put("lastReviewedAt", null);
+            card.put("reviewCount", 0);
+            card.put("lapseCount", 0);
+            card.put("createdAt", nowIso);
+            card.put("updatedAt", nowIso);
+
+            cards.add(0, card);
+            addedCount++;
+        }
+
+        Map<String, Object> merged = new LinkedHashMap<>();
+        merged.put("cards", cards);
+        merged.put("deletedCardIDs", asList(local.get("deletedCardIDs")));
+        merged.put("reviewLogs", asList(local.get("reviewLogs")));
+        merged.put("settings", null);
+        merged.put("serverTimestamp", Instant.now().toString());
+
+        if (addedCount > 0) {
+            persistAtomic(merged, LocalDateTime.now());
+        }
+        return new ImportResult(addedCount, merged);
+    }
+
+    public static String backupFilenameFor(LocalDateTime dateTime) {
+        LocalDate studyDate = dateTime.getHour() < STUDY_DAY_ROLLOVER_HOUR
+                ? dateTime.toLocalDate().minusDays(1)
+                : dateTime.toLocalDate();
+        return "words_" + studyDate.format(DateTimeFormatter.ISO_LOCAL_DATE) + ".json";
+    }
+
+    public static String toNFC(String value) {
+        if (value == null) return "";
+        return Normalizer.normalize(value, Normalizer.Form.NFC);
+    }
+
+    public static String normalizeTag(String raw) {
+        if (raw == null) return "";
+        String cleaned = toNFC(raw).trim().replaceAll("^#+", "").replaceAll("\\s+", " ");
+        if (cleaned.isEmpty()) return "";
+        String upper = cleaned.toUpperCase(Locale.ROOT);
+        if (CEFR_TAGS.contains(upper)) return upper;
+        return cleaned.toLowerCase(Locale.ROOT);
+    }
+
+    public static List<String> normalizeTags(List<?> rawList) {
+        List<String> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (Object item : rawList) {
+            String tag = normalizeTag(item == null ? "" : String.valueOf(item));
+            if (!tag.isEmpty() && seen.add(tag)) {
+                out.add(tag);
+            }
+        }
+        return out;
+    }
+
+    // Visible for unit testing
+    synchronized void persistAtomic(Map<String, Object> payload, LocalDateTime nowLocal) {
+        rotateDailyBackupIfNeeded(nowLocal);
+        byte[] bytes = (SlovoJson.stringifyPretty(payload) + "\n").getBytes(StandardCharsets.UTF_8);
+        File tmpFile = new File(storageDir, DB_FILENAME + ".tmp");
+        try {
+            Files.write(tmpFile.toPath(), bytes);
+            try {
+                Files.move(tmpFile.toPath(), wordsFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException atomicFallback) {
+                Files.move(tmpFile.toPath(), wordsFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
+            lastPersistedCardCount = asList(payload.get("cards")).size();
+        } catch (IOException e) {
+            throw new RuntimeException("Failed to write " + wordsFile.getAbsolutePath(), e);
+        }
+    }
+
+    private void rotateDailyBackupIfNeeded(LocalDateTime nowLocal) {
+        if (lastPersistedCardCount <= 0 || !wordsFile.exists()) {
+            return;
+        }
+        File backupsDir = new File(storageDir, BACKUPS_DIR);
+        if (!backupsDir.exists()) {
+            backupsDir.mkdirs();
+        }
+        File todayFile = new File(backupsDir, backupFilenameFor(nowLocal));
+        if (!todayFile.exists()) {
+            try {
+                Files.copy(wordsFile.toPath(), todayFile.toPath());
+            } catch (IOException ignored) {
+                // Keep saving primary database even if backup copy fails
+            }
+        }
+        String[] list = backupsDir.list();
+        if (list == null) return;
+        List<String> matching = new ArrayList<>();
+        for (String name : list) {
+            if (BACKUP_FILE_PATTERN.matcher(name).matches()) {
+                matching.add(name);
+            }
+        }
+        Collections.sort(matching);
+        int removeCount = matching.size() - MAX_DAILY_BACKUPS;
+        for (int i = 0; i < removeCount; i++) {
+            new File(backupsDir, matching.get(i)).delete();
+        }
+    }
+
+    private Map<String, Object> loadCurrentPayload() {
+        if (!wordsFile.exists()) {
+            return emptyPayload();
+        }
+        try {
+            return parsePayloadOrEmpty(readUtf8(wordsFile));
+        } catch (Exception e) {
+            return emptyPayload();
+        }
+    }
+
+    private Map<String, Object> parsePayloadOrEmpty(String rawJson) {
+        if (rawJson == null || rawJson.trim().isEmpty()) {
+            return emptyPayload();
+        }
+        Object parsed = SlovoJson.parse(rawJson);
+        Map<String, Object> result = emptyPayload();
+        if (parsed instanceof List) {
+            List<Map<String, Object>> normalizedCards = new ArrayList<>();
+            for (Object item : (List<?>) parsed) {
+                Map<String, Object> c = normalizeCard(asMap(item));
+                if (c != null) normalizedCards.add(c);
+            }
+            result.put("cards", normalizedCards);
+            return result;
+        }
+        Map<String, Object> obj = asMap(parsed);
+        if (obj == null) {
+            throw new IllegalArgumentException("Очікувався JSON-об'єкт або масив карток");
+        }
+        List<Map<String, Object>> normalizedCards = new ArrayList<>();
+        for (Object item : asList(obj.get("cards"))) {
+            Map<String, Object> c = normalizeCard(asMap(item));
+            if (c != null) normalizedCards.add(c);
+        }
+        result.put("cards", normalizedCards);
+        result.put("deletedCardIDs", new ArrayList<>(asList(obj.get("deletedCardIDs"))));
+        result.put("reviewLogs", new ArrayList<>(asList(obj.get("reviewLogs"))));
+        result.put("settings", null);
+        result.put("serverTimestamp", asString(obj.get("serverTimestamp"), Instant.now().toString()));
+        return result;
+    }
+
+    private Map<String, Object> normalizeCard(Map<String, Object> raw) {
+        if (raw == null) return null;
+        String term = toNFC(asString(raw.get("term"), "")).trim();
+        String ua = toNFC(asString(raw.get("translationUA"), "")).trim();
+        if (term.isEmpty() || ua.isEmpty()) return null;
+
+        String nowIso = Instant.now().toString();
+        String id = asString(raw.get("id"), "").trim();
+        if (id.isEmpty()) id = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+
+        String lang = asString(raw.get("language"), "fr").toLowerCase(Locale.ROOT);
+        if (!"fr".equals(lang) && !"en".equals(lang)) lang = "fr";
+
+        String enHint = asStringNullable(raw.get("englishHint"));
+        if (enHint != null) {
+            enHint = toNFC(enHint).trim();
+            if (enHint.isEmpty() || !"fr".equals(lang)) enHint = null;
+        }
+        String example = asStringNullable(raw.get("example"));
+        if (example != null) {
+            example = toNFC(example).trim();
+            if (example.isEmpty()) example = null;
+        }
+
+        List<String> alternatives = new ArrayList<>();
+        for (Object alt : asList(raw.get("alternatives"))) {
+            String clean = toNFC(asString(alt, "")).trim();
+            if (!clean.isEmpty()) alternatives.add(clean);
+        }
+
+        String createdAt = asString(raw.get("createdAt"), nowIso);
+        String lastReviewedAt = asStringNullable(raw.get("lastReviewedAt"));
+        String updatedAt = asStringNullable(raw.get("updatedAt"));
+        if (updatedAt == null || updatedAt.trim().isEmpty()) {
+            updatedAt = lastReviewedAt != null ? lastReviewedAt : createdAt;
+        }
+
+        Map<String, Object> card = new LinkedHashMap<>();
+        card.put("id", id);
+        card.put("term", term);
+        card.put("translationUA", ua);
+        card.put("englishHint", enHint);
+        card.put("example", example);
+        card.put("alternatives", alternatives);
+        card.put("tags", normalizeTags(asList(raw.get("tags"))));
+        card.put("language", lang);
+        card.put("repetition", asInt(raw.get("repetition"), 0));
+        card.put("intervalDays", asDouble(raw.get("intervalDays"), 0.0));
+        card.put("easeFactor", asDouble(raw.get("easeFactor"), 2.5));
+        card.put("dueDate", asString(raw.get("dueDate"), createdAt));
+        card.put("lastReviewedAt", lastReviewedAt);
+        card.put("reviewCount", asInt(raw.get("reviewCount"), 0));
+        card.put("lapseCount", asInt(raw.get("lapseCount"), 0));
+        card.put("createdAt", createdAt);
+        card.put("updatedAt", updatedAt);
+        return card;
+    }
+
+    private static Map<String, Object> emptyPayload() {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("cards", new ArrayList<>());
+        map.put("deletedCardIDs", new ArrayList<>());
+        map.put("reviewLogs", new ArrayList<>());
+        map.put("settings", null);
+        map.put("serverTimestamp", Instant.now().toString());
+        return map;
+    }
+
+    private static String[] extractEnglishHint(String rawBack) {
+        Matcher matcher = EN_HINT_SUFFIX_PATTERN.matcher(rawBack);
+        if (!matcher.find()) {
+            return new String[]{rawBack.trim(), null};
+        }
+        String hint = matcher.group(1) == null ? null : matcher.group(1).trim();
+        if (hint != null && hint.isEmpty()) hint = null;
+        String ua = rawBack.substring(0, matcher.start()).trim();
+        return new String[]{ua, hint};
+    }
+
+    private static String detectLanguage(String text) {
+        String clean = toNFC(text).trim();
+        if (FRENCH_DIACRITICS_PATTERN.matcher(clean).find()) {
+            return "fr";
+        }
+        String lower = clean.toLowerCase(Locale.ROOT).replace('’', '\'');
+        for (String prefix : FRENCH_PREFIXES) {
+            if (lower.startsWith(prefix)) return "fr";
+        }
+        if (lower.startsWith("to ") || lower.startsWith("the ")
+                || lower.contains("th") || lower.contains("sh") || lower.contains("wh")
+                || lower.contains("ght") || lower.endsWith("ing") || lower.contains("oo")
+                || lower.contains("ee") || lower.contains("w") || lower.contains("k")) {
+            return "en";
+        }
+        return "fr";
+    }
+
+    private static String duplicateKey(String term, String lang) {
+        String norm = toNFC(term).replace('’', '\'').replace('‘', '\'').replace('ʼ', '\'')
+                .replaceAll("\\s*\\([^)]*\\)\\s*$", "")
+                .trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+        return lang + "::" + norm;
+    }
+
+    private static String sanitizeTsvField(String value) {
+        return value.replace('\t', ' ').replace("\r\n", " ").replace('\n', ' ').trim();
+    }
+
+    private static Instant parseInstantSafe(String iso) {
+        if (iso == null || iso.trim().isEmpty()) return Instant.EPOCH;
+        try {
+            return Instant.parse(iso.trim());
+        } catch (Exception e) {
+            return Instant.EPOCH;
+        }
+    }
+
+    private static String readUtf8(File file) throws IOException {
+        return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object obj) {
+        return obj instanceof Map ? (Map<String, Object>) obj : null;
+    }
+
+    private static List<Object> asList(Object obj) {
+        return obj instanceof List ? new ArrayList<>((List<?>) obj) : new ArrayList<>();
+    }
+
+    private static String asString(Object obj, String fallback) {
+        return obj == null ? fallback : String.valueOf(obj);
+    }
+
+    private static String asStringNullable(Object obj) {
+        return obj == null ? null : String.valueOf(obj);
+    }
+
+    private static int asInt(Object obj, int fallback) {
+        if (obj instanceof Number) return ((Number) obj).intValue();
+        try {
+            return obj == null ? fallback : Integer.parseInt(String.valueOf(obj));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static double asDouble(Object obj, double fallback) {
+        if (obj instanceof Number) return ((Number) obj).doubleValue();
+        try {
+            return obj == null ? fallback : Double.parseDouble(String.valueOf(obj));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+}

@@ -1,0 +1,58 @@
+# Slovo for Android (`android/`)
+
+A lightweight, local-only Android app written in **pure Java 21 + Android SDK** (`com.slovo.app`, zero external dependencies). It reuses the exact same mobile frontend as iPhone Scriptable ([mobile-web/index.html](../mobile-web/index.html)) and stores all data privately in `getFilesDir()/words.json` alongside up to 5 rolling daily snapshots in `backups/`.
+
+## Project Structure
+
+| File | Purpose |
+| :--- | :--- |
+| [MainActivity.java](../android/app/src/main/java/com/slovo/app/MainActivity.java) | Full-screen `WebView` launcher exposing the `SlovoAndroid` JavaScript bridge: local database I/O, native Android `TextToSpeech`, background `HttpURLConnection` translation (Google `gtx` + MyMemory fallback), SAF Import/Export, `onPause()` save flush, and back-button modal dismissal. |
+| [SlovoStorageEngine.java](../android/app/src/main/java/com/slovo/app/SlovoStorageEngine.java) | Pure Java 21 storage engine (no `android.*` imports): atomic `words.json` writes, rolling daily `backups/words_YYYY-MM-DD.json` (`04:00` study-day cutoff, max 5), Unicode `NFC` & tag normalization, non-destructive JSON LWW merge (`SyncPayload` and legacy `[WordCard]`), and Anki `.tsv` / `;`-CSV import/export. |
+| [SlovoJson.java](../android/app/src/main/java/com/slovo/app/SlovoJson.java) | Minimal, dependency-free RFC-8259 JSON parser and deterministic pretty-serializer. |
+| [assets/index.html](../android/app/src/main/assets/index.html) | Generated copy of [mobile-web/index.html](../mobile-web/index.html). Do not edit directly — run `python3 scripts/sync_mobile_ui.py`. |
+| [AndroidManifest.xml](../android/app/src/main/AndroidManifest.xml) | Declares `INTERNET` (for on-demand translation) and `<queries>` for `TTS_SERVICE` (required on Android 11+ for package visibility). |
+| [SlovoStorageEngineTest.java](../android/app/src/test/java/com/slovo/app/SlovoStorageEngineTest.java) | Standalone JVM tests covering JSON round-trip, `NFC`, tags, 5-day rolling backups, LWW merge, legacy array import, and TSV round-trip. |
+
+## `SlovoAndroid` WebView Bridge
+
+When running inside Android, `mobile-web/index.html` detects `window.SlovoAndroid` and routes operations through:
+
+- `readDatabaseJson()` → loads normalized `words.json` (or empty payload on first launch).
+- `saveDatabaseJson(json)` → validates, normalizes (`NFC`, tags, `settings: null`), rotates daily backup, and writes atomically.
+- `speak(text, localeTag, slow)` → native `TextToSpeech` (`0.92f` normal, `0.68f` slow).
+- `translateAsync(lang, wantsEnglishHint, reqId, query)` → off-thread translation returning to `window.__onTranslateResult(...)`.
+- `requestImportFile()` / `requestExportFile(format)` → Android Storage Access Framework (`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT`), returning results via `window.__onAndroidImportComplete(...)` / `window.__onAndroidExportComplete(...)`.
+
+## Import & Export (SAF)
+
+In the **Dictionary** tab on Android, three toolbar actions are rendered:
+
+- **Import** — opens the system document picker for `words.json`, `.tsv`, or `;`-delimited `.csv`. JSON imports perform a **non-destructive LWW merge** using `updatedAt` and `deletedCardIDs`, so newer cards added on Android are preserved.
+- **JSON** — exports `words.json` with full SM-2 progress and `settings: null` (safe to re-import on macOS without overwriting Mac settings).
+- **Anki .tsv** — exports Anki-compatible tab-separated notes with `[EN: ...]` hints and column-5 tags.
+
+> No `MANAGE_EXTERNAL_STORAGE` or broad media permissions are requested; SAF grants scoped access only to the file the user explicitly selects.
+
+## Development & Testing
+
+```bash
+# Sync shared mobile UI after editing mobile-web/index.html
+python3 scripts/sync_mobile_ui.py
+
+# Run pure-Java engine tests (compiles with --release 21)
+bash scripts/test_android_java.sh
+```
+
+## Building the APK
+
+- **Requirements:** Gradle `8.13` (wrapper), AGP `8.9.1`, `compileSdk 36`, and **Gradle JVM 17–21** (Java 21 is recommended; newer JDKs such as 25/27 are not yet supported by Gradle 8.x / AGP).
+
+1. Open the [`android/`](../android/) directory in **Android Studio** (or **IntelliJ IDEA** with the Android plugin).
+2. Wait for Gradle sync (there are zero third-party dependencies).
+3. Connect a device with USB debugging enabled and click **Run**, or choose **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
+
+> Download offline voice packs for French and English in Android TTS settings so audio spelling dictation works offline.
+
+## Release Signing Safety
+
+Do **not** commit `local.properties`, `.jks` / `.keystore` files, `keystore.properties`, or `.apk` / `.aab` artifacts. All of these are already ignored in [`.gitignore`](../.gitignore).

@@ -1,0 +1,2139 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Slovo</title>
+<style>
+  :root {
+    --bg: #f4f5f7;
+    --surface: #ffffff;
+    --surface-2: #eef0f4;
+    --text: #111827;
+    --muted: #6b7280;
+    --border: rgba(17, 24, 39, 0.10);
+    --accent: #0a84ff;
+    --accent-soft: rgba(10, 132, 255, 0.12);
+    --green: #16a34a;
+    --green-soft: rgba(22, 163, 74, 0.14);
+    --orange: #ea580c;
+    --orange-soft: rgba(234, 88, 12, 0.14);
+    --red: #dc2626;
+    --red-soft: rgba(220, 38, 38, 0.14);
+    --shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0c0d10;
+      --surface: #17191f;
+      --surface-2: #22252d;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --border: rgba(255, 255, 255, 0.10);
+      --accent: #0a84ff;
+      --accent-soft: rgba(10, 132, 255, 0.20);
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.18);
+      --orange: #fb923c;
+      --orange-soft: rgba(251, 146, 60, 0.18);
+      --red: #f87171;
+      --red-soft: rgba(248, 113, 113, 0.18);
+      --shadow: 0 2px 14px rgba(0, 0, 0, 0.35);
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+  .app-header {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: calc(env(safe-area-inset-top) + 10px) 16px 10px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .brand-dot {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #0a84ff, #5e5ce6);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 15px;
+    font-weight: 800;
+  }
+  .save-pill {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: var(--green-soft);
+    color: var(--green);
+  }
+  .save-pill.saving {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  main {
+    padding: 14px 14px calc(env(safe-area-inset-bottom) + 84px);
+    max-width: 600px;
+    margin: 0 auto;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 15px;
+    box-shadow: var(--shadow);
+    margin-bottom: 12px;
+  }
+  .pill-row {
+    display: flex;
+    gap: 6px;
+    background: var(--surface-2);
+    padding: 4px;
+    border-radius: 12px;
+    margin-bottom: 12px;
+  }
+  .pill {
+    flex: 1;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+    padding: 8px 10px;
+    border-radius: 9px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .pill.active {
+    background: var(--accent);
+    color: #fff;
+  }
+  label.field-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    margin: 10px 0 5px;
+  }
+  label.field-label:first-child { margin-top: 0; }
+  input[type="text"], textarea, select {
+    width: 100%;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    border-radius: 11px;
+    padding: 11px 12px;
+    font-size: 16px;
+    font-family: inherit;
+    outline: none;
+    appearance: none;
+  }
+  input[type="text"]:focus, textarea:focus {
+    border-color: var(--accent);
+    background: var(--surface);
+  }
+  .accent-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 8px;
+  }
+  .accent-btn {
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    border-radius: 8px;
+    min-width: 32px;
+    height: 32px;
+    font-size: 15px;
+    font-weight: 500;
+    cursor: pointer;
+    padding: 0 7px;
+  }
+  .accent-btn:active { background: var(--accent-soft); color: var(--accent); }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .chip {
+    border: 1px solid var(--border);
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-radius: 999px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn {
+    border: none;
+    border-radius: 12px;
+    padding: 12px 16px;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-family: inherit;
+  }
+  .btn-block { width: 100%; }
+  .btn-primary { background: var(--accent); color: #fff; }
+  .btn-primary:disabled { opacity: 0.45; }
+  .btn-secondary { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
+  .btn-danger { background: var(--red-soft); color: var(--red); }
+  .btn-sm { padding: 7px 11px; font-size: 13px; border-radius: 9px; }
+  .flashcard {
+    text-align: center;
+    padding: 28px 18px;
+    min-height: 210px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+  }
+  .fc-meta {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .fc-term {
+    font-size: 30px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.2;
+    word-break: break-word;
+  }
+  .fc-trans {
+    font-size: 22px;
+    font-weight: 600;
+    color: var(--accent);
+    line-height: 1.25;
+  }
+  .fc-hint {
+    font-size: 14px;
+    color: var(--muted);
+  }
+  .fc-example {
+    font-size: 14px;
+    font-style: italic;
+    color: var(--muted);
+    margin-top: 4px;
+  }
+  .grade-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .grade-btn {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px 4px;
+    background: var(--surface);
+    color: var(--text);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    font-family: inherit;
+  }
+  .grade-btn .g-title { font-size: 13px; font-weight: 700; }
+  .grade-btn .g-iv { font-size: 11px; color: var(--muted); }
+  .grade-1 { background: var(--red-soft); color: var(--red); }
+  .grade-2 { background: var(--orange-soft); color: var(--orange); }
+  .grade-3 { background: var(--accent-soft); color: var(--accent); }
+  .grade-4 { background: var(--green-soft); color: var(--green); }
+  .stats-strip {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .stat-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px 6px;
+    text-align: center;
+  }
+  .stat-val { font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .stat-lbl { font-size: 10px; color: var(--muted); margin-top: 2px; font-weight: 600; }
+  .dict-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .dict-item:last-child { border-bottom: none; padding-bottom: 2px; }
+  .dict-body { flex: 1; min-width: 0; }
+  .dict-term { font-size: 15px; font-weight: 700; word-break: break-word; }
+  .dict-trans { font-size: 13px; color: var(--muted); margin-top: 2px; }
+  .dict-example { font-size: 12px; font-style: italic; color: var(--muted); margin-top: 2px; opacity: 0.85; }
+  .badge {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--muted);
+    margin-left: 4px;
+  }
+  .badge-due { background: var(--accent-soft); color: var(--accent); }
+  .badge-mastered { background: var(--green-soft); color: var(--green); }
+  .badge-learning { background: var(--orange-soft); color: var(--orange); }
+  .badge-leech { background: var(--red-soft); color: var(--red); }
+  .tag-chip {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .tag-chip.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .tag-badge {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--muted);
+    margin: 2px 4px 0 0;
+  }
+  .tag-filter-select {
+    width: 100%;
+    margin: -4px 0 12px;
+    padding: 8px 11px;
+    font-size: 13px;
+    font-weight: 600;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+  }
+  .match-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .match-col { display: flex; flex-direction: column; gap: 8px; }
+  .match-tile {
+    border: 1.5px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    border-radius: 12px;
+    padding: 14px 10px;
+    font-size: 14px;
+    font-weight: 600;
+    text-align: center;
+    cursor: pointer;
+    min-height: 54px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    word-break: break-word;
+  }
+  .match-tile.selected { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+  .match-tile.matched { opacity: 0.35; border-color: var(--green); background: var(--green-soft); pointer-events: none; }
+  .match-tile.wrong { border-color: var(--red); background: var(--red-soft); }
+  .choice-opt {
+    width: 100%;
+    text-align: left;
+    border: 1.5px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    border-radius: 12px;
+    padding: 13px 14px;
+    font-size: 15px;
+    font-weight: 600;
+    margin-bottom: 8px;
+    cursor: pointer;
+  }
+  .choice-opt.correct { border-color: var(--green); background: var(--green-soft); color: var(--green); }
+  .choice-opt.wrong { border-color: var(--red); background: var(--red-soft); color: var(--red); }
+  .diff-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 3px;
+    margin: 10px 0;
+  }
+  .diff-ch {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 16px;
+    font-weight: 700;
+    padding: 3px 6px;
+    border-radius: 6px;
+  }
+  .diff-ok { background: var(--green-soft); color: var(--green); }
+  .diff-bad { background: var(--red-soft); color: var(--red); }
+  .tab-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    padding: 6px 6px calc(env(safe-area-inset-bottom) + 6px);
+  }
+  .tab-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 5px 2px;
+    font-size: 10px;
+    font-weight: 600;
+    cursor: pointer;
+    position: relative;
+  }
+  .tab-btn .t-ico { font-size: 18px; line-height: 1.1; }
+  .tab-btn.active { color: var(--accent); }
+  .tab-badge {
+    position: absolute;
+    top: 1px;
+    right: 18%;
+    background: var(--accent);
+    color: #fff;
+    font-size: 9px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 999px;
+  }
+  .muted { color: var(--muted); font-size: 13px; }
+  .warn-box {
+    background: var(--orange-soft);
+    color: var(--orange);
+    border-radius: 10px;
+    padding: 8px 11px;
+    font-size: 12px;
+    font-weight: 600;
+    margin-top: 8px;
+  }
+  .empty { text-align: center; padding: 34px 16px; color: var(--muted); }
+  .empty h3 { color: var(--text); margin: 0 0 6px; font-size: 17px; }
+  .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: calc(env(safe-area-inset-bottom) + 74px);
+    transform: translateX(-50%);
+    background: rgba(17, 24, 39, 0.92);
+    color: #fff;
+    padding: 9px 16px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 600;
+    z-index: 50;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.2s ease;
+  }
+  .toast.show { opacity: 1; }
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    z-index: 60;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+  }
+  .modal-sheet {
+    background: var(--surface);
+    width: 100%;
+    max-width: 600px;
+    border-radius: 20px 20px 0 0;
+    padding: 18px 16px calc(env(safe-area-inset-bottom) + 18px);
+    max-height: 90vh;
+    overflow-y: auto;
+  }
+</style>
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-dot">S</span>
+      <span>Slovo</span>
+    </div>
+    <span id="savePill" class="save-pill">iCloud ✓</span>
+  </header>
+
+  <main id="app"></main>
+
+  <nav class="tab-bar" id="tabBar"></nav>
+  <div id="toast" class="toast"></div>
+  <div id="modalRoot"></div>
+
+<script id="slovo-boot">/*__SLOVO_BOOT__*/</script>
+<script>
+(function() {
+  "use strict";
+
+  const ANDROID = (typeof window.SlovoAndroid !== "undefined" && window.SlovoAndroid !== null)
+    ? window.SlovoAndroid
+    : null;
+  const PLATFORM = ANDROID ? "android" : "ios";
+  const SAVED_LABEL = ANDROID ? "Локально ✓" : "iCloud ✓";
+
+  const LANG_CONFIG = {
+    fr: {
+      code: "fr",
+      label: "FR",
+      flag: "🇫🇷",
+      title: "Французька",
+      recallPrompt: "Згадай французькою",
+      choosePrompt: "Обери французькою",
+      ttsLocale: "fr-FR",
+      diacritics: ["é", "è", "ê", "ë", "à", "â", "ç", "ù", "û", "ô", "î", "ï", "œ", "’"],
+      articlesRegex: /^(l'|d'|le |la |les |un |une |des |du )/i,
+      supportsEnglishHint: true
+    },
+    en: {
+      code: "en",
+      label: "EN",
+      flag: "🇬🇧",
+      title: "Англійська",
+      recallPrompt: "Згадай англійською",
+      choosePrompt: "Обери англійською",
+      ttsLocale: "en-US",
+      diacritics: [],
+      articlesRegex: null,
+      supportsEnglishHint: false
+    }
+  };
+  const LANG_KEYS = Object.keys(LANG_CONFIG);
+  function langCfg(code) { return LANG_CONFIG[code] || LANG_CONFIG.fr; }
+  function toNFC(str) { return String(str == null ? "" : str).normalize("NFC"); }
+  const LEECH_THRESHOLD = 5;
+  const STUDY_DAY_ROLLOVER_HOUR = 4;
+  const CEFR_TAGS = ["A1", "A2", "B1", "B2", "C1", "C2"];
+  const SUGGESTED_TAGS = ["A1", "A2", "B1", "B2", "food", "animals", "colors", "travel", "home", "work", "verbs", "phrases"];
+
+  function normalizeTag(raw) {
+    let cleaned = toNFC(raw).trim().replace(/^#+/, "").replace(/\s+/g, " ");
+    if (!cleaned) return "";
+    const upper = cleaned.toUpperCase();
+    if (CEFR_TAGS.includes(upper)) return upper;
+    return cleaned.toLowerCase();
+  }
+
+  function normalizeTags(list) {
+    const out = [];
+    const seen = new Set();
+    (Array.isArray(list) ? list : []).forEach(function(item) {
+      const tag = normalizeTag(item);
+      if (tag && !seen.has(tag)) {
+        seen.add(tag);
+        out.push(tag);
+      }
+    });
+    return out;
+  }
+
+  function parseTagsInput(input) {
+    return normalizeTags(String(input || "").split(/[,;]/));
+  }
+
+  function allUsedTags() {
+    const unique = new Set();
+    state.cards.forEach(function(c) {
+      (Array.isArray(c.tags) ? c.tags : []).forEach(function(t) {
+        const n = normalizeTag(t);
+        if (n) unique.add(n);
+      });
+    });
+    const cefr = CEFR_TAGS.filter(function(t) { return unique.has(t); });
+    const rest = Array.from(unique).filter(function(t) { return !CEFR_TAGS.includes(t); }).sort();
+    return cefr.concat(rest);
+  }
+
+  function availableTagOptions() {
+    return normalizeTags(allUsedTags().concat(SUGGESTED_TAGS));
+  }
+
+  function loadInitialPayload() {
+    if (ANDROID && typeof ANDROID.readDatabaseJson === "function") {
+      try {
+        const raw = ANDROID.readDatabaseJson();
+        if (raw && String(raw).trim()) {
+          return JSON.parse(raw);
+        }
+      } catch (e) {}
+      return { cards: [], deletedCardIDs: [], reviewLogs: [], settings: null };
+    }
+    if (window.__SLOVO_INITIAL_PAYLOAD__ && typeof window.__SLOVO_INITIAL_PAYLOAD__ === "object") {
+      return window.__SLOVO_INITIAL_PAYLOAD__;
+    }
+    return { cards: [], deletedCardIDs: [], reviewLogs: [], settings: null };
+  }
+
+  const INITIAL = loadInitialPayload();
+
+  const state = {
+    cards: Array.isArray(INITIAL.cards) ? INITIAL.cards : [],
+    deletedCardIDs: Array.isArray(INITIAL.deletedCardIDs) ? INITIAL.deletedCardIDs : [],
+    reviewLogs: Array.isArray(INITIAL.reviewLogs) ? INITIAL.reviewLogs : [],
+    settings: INITIAL.settings || null,
+    tab: "add",
+    langFilter: "all",
+    tagFilter: "",
+    direction: (INITIAL.settings && INITIAL.settings.flashcardDirection === "reverse") ? "reverse" : "direct",
+    search: "",
+    // Add form
+    addTerm: "",
+    addUA: "",
+    addEN: "",
+    addEx: "",
+    addTags: [],
+    addCustomTag: "",
+    showAddTags: false,
+    addLang: (INITIAL.settings && INITIAL.settings.defaultLanguage === "en") ? "en" : "fr",
+    addLangLocked: false,
+    addUserEditedUA: false,
+    addUserEditedEN: false,
+    addAlternatives: [],
+    addTranslating: false,
+    editTags: [],
+    editCustomTag: "",
+    translateReqId: 0,
+    translateTimer: null,
+    // Study
+    studyQueue: [],
+    studyRevealed: false,
+    studyCram: false,
+    // Games
+    game: "pairs",
+    spellMode: "meaning",
+    pairsPool: [],
+    pairsLeft: [],
+    pairsRight: [],
+    pairsSelLeft: null,
+    pairsSelRight: null,
+    pairsMatched: new Set(),
+    pairsWrong: null,
+    pairsAttempts: 0,
+    pairsDone: false,
+    choiceQueue: [],
+    choiceIndex: 0,
+    choiceFirstTry: 0,
+    choiceMissed: new Set(),
+    choiceCurrent: null,
+    choicePicked: null,
+    choiceDone: false,
+    spellQueue: [],
+    spellIndex: 0,
+    spellInput: "",
+    spellRevealCount: 0,
+    spellResult: null,
+    spellFirstTry: 0,
+    spellMissed: new Set(),
+    spellDone: false,
+    editingId: null
+  };
+
+  function sendBridge(url) {
+    const iframe = document.createElement("iframe");
+    iframe.style.display = "none";
+    iframe.src = url;
+    document.documentElement.appendChild(iframe);
+    setTimeout(function() { iframe.remove(); }, 150);
+  }
+
+  window.__exportPayloadJSON = function() {
+    return JSON.stringify({
+      cards: state.cards,
+      deletedCardIDs: state.deletedCardIDs,
+      reviewLogs: state.reviewLogs,
+      settings: state.settings,
+      serverTimestamp: new Date().toISOString()
+    });
+  };
+
+  window.__onTranslateResult = function(res) {
+    if (!res || res.id !== state.translateReqId) return;
+    state.addTranslating = false;
+    if (res.ok) {
+      if (res.translationUA && !state.addUserEditedUA) {
+        state.addUA = res.translationUA;
+      }
+      state.addAlternatives = Array.isArray(res.alternativesUA) ? res.alternativesUA : [];
+      if (langCfg(state.addLang).supportsEnglishHint) {
+        if (res.englishHint && !state.addUserEditedEN) {
+          state.addEN = res.englishHint;
+        }
+      } else {
+        state.addEN = "";
+      }
+    }
+    renderAddDynamicFields();
+  };
+
+  function markPendingSave() {
+    const pill = document.getElementById("savePill");
+    if (!pill) return;
+    pill.textContent = "Не збережено •";
+    pill.classList.add("saving");
+  }
+
+  function markSaving() {
+    const pill = document.getElementById("savePill");
+    if (!pill) return;
+    pill.textContent = "Збереження...";
+    pill.classList.add("saving");
+  }
+
+  function markSaved() {
+    const pill = document.getElementById("savePill");
+    if (!pill) return;
+    if (saveDirty) {
+      markPendingSave();
+      return;
+    }
+    pill.textContent = SAVED_LABEL;
+    pill.classList.remove("saving");
+  }
+
+  window.__markSaved = markSaved;
+
+  let saveTimer = null;
+  let saveDirty = false;
+  function flushSaveNow() {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    if (!saveDirty) return;
+    saveDirty = false;
+    markSaving();
+    if (ANDROID && typeof ANDROID.saveDatabaseJson === "function") {
+      try {
+        const ok = ANDROID.saveDatabaseJson(window.__exportPayloadJSON());
+        if (ok !== false) markSaved();
+      } catch (e) {}
+      return;
+    }
+    sendBridge("slovo://save");
+  }
+
+  window.__flushPendingSave = flushSaveNow;
+  window.__closeModalIfOpen = function() {
+    if (state.editingId) {
+      window.closeModal();
+      return true;
+    }
+    return false;
+  };
+
+  function saveState(delayMs) {
+    const wait = typeof delayMs === "number" ? delayMs : 120;
+    saveDirty = true;
+    clearTimeout(saveTimer);
+    if (wait > 500) {
+      markPendingSave();
+    } else {
+      markSaving();
+    }
+    saveTimer = setTimeout(flushSaveNow, wait);
+  }
+
+  document.addEventListener("visibilitychange", function() {
+    if (document.hidden) flushSaveNow();
+  });
+  window.addEventListener("pagehide", flushSaveNow);
+
+  function genUUID() {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID().toUpperCase();
+    }
+    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function(c) {
+      const r = Math.random() * 16 | 0;
+      const v = c === "x" ? r : (r & 0x3 | 0x8);
+      return v.toString(16).toUpperCase();
+    });
+  }
+
+  function safeId(id) {
+    return String(id || "").replace(/[^a-zA-Z0-9-]/g, "");
+  }
+
+  function esc(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  let toastTimer = null;
+  function toast(msg) {
+    const el = document.getElementById("toast");
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function() { el.classList.remove("show"); }, 1900);
+  }
+
+  function findCard(id) {
+    const target = String(id);
+    return state.cards.find(function(c) { return String(c.id) === target; }) || null;
+  }
+
+  function normalizeText(str) {
+    return toNFC(str)
+      .replace(/[’‘ʼ]/g, "'")
+      .replace(/\s*\([^)]*\)\s*$/g, "")
+      .trim()
+      .replace(/\s+/g, " ")
+      .toLowerCase();
+  }
+
+  function stripDiacritics(str) {
+    return toNFC(str).normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  }
+
+  function stripArticle(str, lang) {
+    const rx = langCfg(lang).articlesRegex;
+    if (!rx) return str;
+    return str.replace(rx, "").trim();
+  }
+
+  function checkSpelling(expected, actual, lang) {
+    const exp = normalizeText(expected);
+    const act = normalizeText(actual);
+    if (!act) return { kind: "incorrect", note: "" };
+    if (exp === act) return { kind: "exact", note: "Точний збіг!" };
+    if (stripDiacritics(exp) === stripDiacritics(act)) {
+      return { kind: "near", note: "Майже! Перевір діакритичні знаки." };
+    }
+    if (langCfg(lang).articlesRegex) {
+      const expNoArt = stripArticle(exp, lang);
+      const actNoArt = stripArticle(act, lang);
+      if (expNoArt !== exp) {
+        if (expNoArt === actNoArt) {
+          return { kind: "near", note: "Майже! Не забудь артикль." };
+        }
+        if (stripDiacritics(expNoArt) === stripDiacritics(actNoArt)) {
+          return { kind: "near", note: "Майже! Перевір артикль і акценти." };
+        }
+      }
+    }
+    return { kind: "incorrect", note: "Спробуй ще раз." };
+  }
+
+  function maskedHint(term, count) {
+    const chars = Array.from(toNFC(term));
+    let shown = 0;
+    return chars.map(function(ch) {
+      if (/[\s'\-’.,!?]/.test(ch)) return ch;
+      if (shown < count) { shown++; return ch; }
+      return "_";
+    }).join("");
+  }
+
+  function detectLang(text, fallback) {
+    const clean = toNFC(text).trim();
+    const lower = clean.toLowerCase();
+    if (/[éèêëàâäçùûüôöîïÿœæ]/i.test(clean)) return "fr";
+    if (/^(le |la |les |un |une |des |du |au |aux |l'|d'|s'|qu'|c'est |se |ne |avoir |être )/.test(lower)) return "fr";
+    if (/^(to |the )/.test(lower) || /th|sh|wh|ght|ing$|oo|ee|[wk]/.test(lower)) return "en";
+    return fallback || "fr";
+  }
+
+  function pickBestVoice(lang) {
+    if (!("speechSynthesis" in window) || typeof window.speechSynthesis.getVoices !== "function") {
+      return null;
+    }
+    const cfg = langCfg(lang);
+    const voices = window.speechSynthesis.getVoices() || [];
+    const prefix = cfg.code.toLowerCase();
+    const matching = voices.filter(function(v) {
+      return v && typeof v.lang === "string" && v.lang.toLowerCase().startsWith(prefix);
+    });
+    if (matching.length === 0) return null;
+    const preferred = cfg.ttsLocale.toLowerCase();
+    matching.sort(function(a, b) {
+      const aLocal = a.localService ? 1 : 0;
+      const bLocal = b.localService ? 1 : 0;
+      if (aLocal !== bLocal) return bLocal - aLocal;
+      const aName = String(a.name || "").toLowerCase();
+      const bName = String(b.name || "").toLowerCase();
+      const aQual = (aName.includes("premium") || aName.includes("enhanced")) ? 1 : 0;
+      const bQual = (bName.includes("premium") || bName.includes("enhanced")) ? 1 : 0;
+      if (aQual !== bQual) return bQual - aQual;
+      const aExact = a.lang.toLowerCase() === preferred ? 1 : 0;
+      const bExact = b.lang.toLowerCase() === preferred ? 1 : 0;
+      return bExact - aExact;
+    });
+    return matching[0];
+  }
+
+  function speakText(text, lang, slow) {
+    if (!text) return;
+    const cfg = langCfg(lang);
+    const clean = toNFC(text);
+    if (ANDROID && typeof ANDROID.speak === "function") {
+      try {
+        ANDROID.speak(clean, cfg.ttsLocale, !!slow);
+      } catch (e) {}
+      return;
+    }
+    if (!("speechSynthesis" in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(clean);
+      u.lang = cfg.ttsLocale;
+      const voice = pickBestVoice(lang);
+      if (voice) u.voice = voice;
+      u.rate = slow ? 0.68 : 0.92;
+      window.speechSynthesis.speak(u);
+    } catch (e) {}
+  }
+
+  function matchesFilter(card) {
+    if (state.langFilter !== "all" && card.language !== state.langFilter) return false;
+    if (state.tagFilter) {
+      const tags = normalizeTags(card.tags);
+      if (!tags.includes(state.tagFilter)) return false;
+    }
+    return true;
+  }
+
+  function isDue(card, nowMs) {
+    if (!card.dueDate) return true;
+    return Date.parse(card.dueDate) <= nowMs;
+  }
+
+  function maturityStage(card) {
+    if ((card.reviewCount || 0) === 0) return "Нове";
+    if ((card.intervalDays || 0) < 7) return "Вивчається";
+    if ((card.intervalDays || 0) < 21) return "Знайоме";
+    return "Засвоєне";
+  }
+
+  function formatInterval(days) {
+    const minutes = Math.round(days * 1440);
+    if (minutes < 60) return Math.max(1, minutes) + " хв";
+    const hours = Math.round(days * 24);
+    if (hours < 24) return Math.max(1, hours) + " год";
+    if (days < 14) return Math.max(1, Math.round(days)) + " дн";
+    if (days < 30) return Math.max(2, Math.round(days / 7)) + " тиж";
+    const months = Math.round((days / 30) * 10) / 10;
+    return (Number.isInteger(months) ? months : months.toFixed(1)) + " міс";
+  }
+
+  function studyDayStartMs(ms) {
+    const d = new Date(ms);
+    if (d.getHours() < STUDY_DAY_ROLLOVER_HOUR) {
+      d.setDate(d.getDate() - 1);
+    }
+    d.setHours(STUDY_DAY_ROLLOVER_HOUR, 0, 0, 0);
+    return d.getTime();
+  }
+
+  function nextStudyDayDueMs(nowMs, ivDays) {
+    const d = new Date(studyDayStartMs(nowMs));
+    const wholeDays = Math.max(1, Math.round(ivDays));
+    d.setDate(d.getDate() + wholeDays);
+    return d.getTime();
+  }
+
+  function sm2Schedule(card, grade, nowMs) {
+    let rep = card.repetition || 0;
+    let iv = card.intervalDays || 0;
+    let ef = card.easeFactor || 2.5;
+    let lapse = card.lapseCount || 0;
+    const rev = card.reviewCount || 0;
+    let dueMs = nowMs;
+
+    if (grade === 1) {
+      rep = 0;
+      ef = Math.max(1.3, ef - 0.2);
+      iv = 10 / 1440;
+      dueMs = nowMs + 600 * 1000;
+      if (rev > 0) lapse += 1;
+    } else if (grade === 2) {
+      ef = Math.max(1.3, ef - 0.15);
+      iv = rep === 0 ? 0.5 : Math.max(1, Math.round(Math.max(1, iv) * 1.2 * 10) / 10);
+      rep += 1;
+      dueMs = iv < 1 ? (nowMs + iv * 86400 * 1000) : nextStudyDayDueMs(nowMs, iv);
+    } else if (grade === 3) {
+      iv = rep === 0 ? 1 : (rep === 1 ? 3 : Math.max(1, Math.round(iv * ef)));
+      rep += 1;
+      dueMs = nextStudyDayDueMs(nowMs, iv);
+    } else {
+      ef = ef + 0.15;
+      iv = rep === 0 ? 4 : (rep === 1 ? 7 : Math.max(1, Math.round(iv * ef * 1.3)));
+      rep += 1;
+      dueMs = nextStudyDayDueMs(nowMs, iv);
+    }
+
+    const iso = new Date(nowMs).toISOString();
+    return Object.assign({}, card, {
+      repetition: rep,
+      intervalDays: iv,
+      easeFactor: ef,
+      dueDate: new Date(dueMs).toISOString(),
+      lastReviewedAt: iso,
+      reviewCount: rev + 1,
+      lapseCount: lapse,
+      updatedAt: iso
+    });
+  }
+
+  function dueCards() {
+    const nowMs = Date.now();
+    return state.cards
+      .filter(function(c) { return matchesFilter(c) && isDue(c, nowMs); })
+      .sort(function(a, b) {
+        return Date.parse(a.dueDate || 0) - Date.parse(b.dueDate || 0);
+      });
+  }
+
+  function todayReviewedCount() {
+    const currentDay = studyDayStartMs(Date.now());
+    return state.reviewLogs.filter(function(l) {
+      return studyDayStartMs(Date.parse(l.timestamp)) === currentDay;
+    }).length;
+  }
+
+  function streakDays() {
+    const days = new Set(state.reviewLogs.map(function(l) {
+      return studyDayStartMs(Date.parse(l.timestamp));
+    }));
+    if (days.size === 0) return 0;
+    const cursor = new Date(studyDayStartMs(Date.now()));
+    if (!days.has(cursor.getTime())) {
+      cursor.setDate(cursor.getDate() - 1);
+      if (!days.has(cursor.getTime())) return 0;
+    }
+    let streak = 0;
+    while (days.has(cursor.getTime())) {
+      streak++;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+    return streak;
+  }
+
+  function shuffle(arr) {
+    const copy = arr.slice();
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = copy[i]; copy[i] = copy[j]; copy[j] = tmp;
+    }
+    return copy;
+  }
+
+  function practicePriority(card, nowMs) {
+    const lapseBoost = Math.min(card.lapseCount || 0, 8) * 1.8;
+    const easePenalty = Math.max(0, 2.5 - (card.easeFactor || 2.5)) * 4.0;
+    const stageBoost = (card.reviewCount || 0) === 0 ? 1.5 : ((card.intervalDays || 0) < 7 ? 2.0 : 0);
+    const dueBoost = isDue(card, nowMs) ? 1.5 : 0;
+    return lapseBoost + easePenalty + stageBoost + dueBoost + Math.random() * 2.2;
+  }
+
+  function pickPracticeCards(pool, count) {
+    const nowMs = Date.now();
+    const ranked = pool.map(function(c) {
+      return { card: c, score: practicePriority(c, nowMs) };
+    }).sort(function(a, b) {
+      return b.score - a.score;
+    }).slice(0, count).map(function(x) { return x.card; });
+    return shuffle(ranked);
+  }
+
+  function flagOf(lang) { return langCfg(lang).flag; }
+
+  function renderFilterRow() {
+    const opts = [{ id: "all", label: "Усі" }].concat(LANG_KEYS.map(function(k) {
+      const c = langCfg(k);
+      return { id: c.code, label: c.flag + " " + c.label };
+    }));
+    const langRow = '<div class="pill-row">' + opts.map(function(o) {
+      const active = state.langFilter === o.id ? " active" : "";
+      return '<button class="pill' + active + '" onclick="setLangFilter(\'' + o.id + '\')">' + o.label + '</button>';
+    }).join("") + '</div>';
+
+    const tags = allUsedTags();
+    if (tags.length === 0 && !state.tagFilter) return langRow;
+    const tagOptions = '<option value="">Усі теги</option>' + tags.map(function(t) {
+      return '<option value="' + esc(t) + '"' + (state.tagFilter === t ? " selected" : "") + '>#' + esc(t) + '</option>';
+    }).join("");
+    return langRow + '<select id="tagFilterSelect" class="tag-filter-select" onchange="setTagFilter(this.value)">' + tagOptions + '</select>';
+  }
+
+  function renderTabBar() {
+    const due = dueCards().length;
+    const tabs = [
+      { id: "add", ico: "➕", label: "Додати" },
+      { id: "study", ico: "🎓", label: "Тренування", badge: due > 0 ? String(due) : "" },
+      { id: "games", ico: "🎮", label: "Ігри" },
+      { id: "dict", ico: "📚", label: "Словник" }
+    ];
+    document.getElementById("tabBar").innerHTML = tabs.map(function(t) {
+      const active = state.tab === t.id ? " active" : "";
+      const badge = t.badge ? '<span class="tab-badge">' + t.badge + '</span>' : "";
+      return '<button class="tab-btn' + active + '" onclick="switchTab(\'' + t.id + '\')">' +
+        badge + '<span class="t-ico">' + t.ico + '</span><span>' + t.label + '</span></button>';
+    }).join("");
+  }
+
+  function findDuplicate(term, lang) {
+    const n = normalizeText(term);
+    if (!n) return null;
+    return state.cards.find(function(c) {
+      return c.language === lang && normalizeText(c.term) === n;
+    }) || null;
+  }
+
+  function renderAddDynamicFields() {
+    const cfg = langCfg(state.addLang);
+    const uaEl = document.getElementById("addUA");
+    if (uaEl && document.activeElement !== uaEl) uaEl.value = state.addUA;
+    const enEl = document.getElementById("addEN");
+    if (enEl && document.activeElement !== enEl) enEl.value = state.addEN;
+    const exEl = document.getElementById("addEx");
+    if (exEl && document.activeElement !== exEl) exEl.value = state.addEx;
+    const enWrap = document.getElementById("addENWrap");
+    if (enWrap) enWrap.style.display = cfg.supportsEnglishHint ? "block" : "none";
+    const accWrap = document.getElementById("addAccentWrap");
+    if (accWrap) {
+      accWrap.innerHTML = cfg.diacritics.map(function(ch, idx) {
+        return '<button type="button" class="accent-btn" onclick="insertAccentIdx(' + idx + ')">' + esc(ch) + '</button>';
+      }).join("");
+      accWrap.style.display = cfg.diacritics.length > 0 ? "flex" : "none";
+    }
+    const trStatus = document.getElementById("trStatus");
+    if (trStatus) trStatus.textContent = state.addTranslating ? "Переклад..." : "";
+    const chipsWrap = document.getElementById("altChips");
+    if (chipsWrap) {
+      chipsWrap.innerHTML = state.addAlternatives.map(function(alt, idx) {
+        return '<button class="chip" onclick="pickAltIdx(' + idx + ')">' + esc(alt) + '</button>';
+      }).join("");
+    }
+    const dupWrap = document.getElementById("dupWarning");
+    if (dupWrap) {
+      const dup = findDuplicate(state.addTerm, state.addLang);
+      dupWrap.innerHTML = dup ? '<div class="warn-box">Вже є у словнику: ' + esc(dup.term) + ' — ' + esc(dup.translationUA) + '</div>' : "";
+    }
+    const saveBtn = document.getElementById("addSaveBtn");
+    if (saveBtn) saveBtn.disabled = !state.addTerm.trim() || !state.addUA.trim();
+  }
+
+  function renderAddTab() {
+    const cfg = langCfg(state.addLang);
+    const langBtns = LANG_KEYS.map(function(k) {
+      const c = langCfg(k);
+      return '<button class="pill' + (state.addLang === c.code ? " active" : "") + '" onclick="setAddLang(\'' + c.code + '\')">' + c.flag + ' ' + c.title + '</button>';
+    }).join("");
+    const accentsHTML = cfg.diacritics.map(function(ch, idx) {
+      return '<button type="button" class="accent-btn" onclick="insertAccentIdx(' + idx + ')">' + esc(ch) + '</button>';
+    }).join("");
+
+    return '<div class="card">' +
+      '<div class="pill-row">' + langBtns + '</div>' +
+      '<label class="field-label"><span>Слово або фраза</span><span id="trStatus" class="muted"></span></label>' +
+      '<input id="addTerm" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" placeholder="Наприклад, l\'écureuil або ubiquitous" value="' + esc(state.addTerm) + '" oninput="onAddTermInput(this.value)">' +
+      '<div id="addAccentWrap" class="accent-bar" style="display:' + (cfg.diacritics.length > 0 ? "flex" : "none") + '">' + accentsHTML + '</div>' +
+      '<div id="dupWarning"></div>' +
+      '<label class="field-label"><span>🇺🇦 Переклад українською</span><button type="button" class="btn btn-secondary btn-sm" onclick="triggerTranslateNow(true)">Автопереклад</button></label>' +
+      '<input id="addUA" type="text" placeholder="Автоматично або вручну" value="' + esc(state.addUA) + '" oninput="onAddUAInput(this.value)">' +
+      '<div id="altChips" class="chips"></div>' +
+      '<div id="addENWrap" style="display:' + (cfg.supportsEnglishHint ? "block" : "none") + '">' +
+      '<label class="field-label"><span>🇬🇧 Підказка англійською (необов’язково)</span></label>' +
+      '<input id="addEN" type="text" placeholder="squirrel" value="' + esc(state.addEN) + '" oninput="onAddENInput(this.value)">' +
+      '</div>' +
+      '<label class="field-label"><span>Приклад або нотатка (необов’язково)</span></label>' +
+      '<input id="addEx" type="text" placeholder="Контекст використання" value="' + esc(state.addEx) + '" oninput="onAddExInput(this.value)">' +
+      '<div style="margin-top:10px">' +
+      '<button type="button" class="btn btn-secondary btn-sm" onclick="toggleAddTagsSection()"># Теги' + (normalizeTags(state.addTags.concat(parseTagsInput(state.addCustomTag))).length > 0 ? ' (' + normalizeTags(state.addTags.concat(parseTagsInput(state.addCustomTag))).length + ')' : '') + '</button>' +
+      (state.showAddTags
+        ? '<div class="chips" style="margin-top:8px">' + availableTagOptions().map(function(t, idx) {
+            return '<button type="button" class="tag-chip' + (state.addTags.includes(t) ? ' active' : '') + '" onclick="toggleAddTagIdx(' + idx + ')">#' + esc(t) + '</button>';
+          }).join("") + '</div>' +
+          '<input id="addCustomTag" type="text" placeholder="Свої теги через кому (напр. bakery, B1)" value="' + esc(state.addCustomTag) + '" oninput="onAddCustomTagInput(this.value)" style="margin-top:8px;font-size:14px;padding:8px 11px">'
+        : '') +
+      '</div>' +
+      '<div style="margin-top:14px">' +
+      '<button id="addSaveBtn" class="btn btn-primary btn-block" onclick="saveNewCard()" ' + (!state.addTerm.trim() || !state.addUA.trim() ? "disabled" : "") + '>Зберегти в словник</button>' +
+      '</div>' +
+      '</div>';
+  }
+
+  function refreshStudyQueue() {
+    if (state.studyCram) return;
+    state.studyQueue = dueCards().map(function(c) { return c.id; });
+  }
+
+  function renderStudyTab() {
+    const dirRow = '<div class="pill-row">' +
+      '<button class="pill' + (state.direction === "direct" ? " active" : "") + '" onclick="setDirection(\'direct\')">Іноземна → UA</button>' +
+      '<button class="pill' + (state.direction === "reverse" ? " active" : "") + '" onclick="setDirection(\'reverse\')">UA → Іноземна</button>' +
+      '</div>';
+
+    if (state.studyQueue.length === 0 && !state.studyCram) {
+      refreshStudyQueue();
+    }
+    const queue = state.studyQueue.filter(function(id) { return !!findCard(id); });
+    state.studyQueue = queue;
+
+    if (queue.length === 0) {
+      const totalFiltered = state.cards.filter(matchesFilter).length;
+      return renderFilterRow() + dirRow +
+        '<div class="card empty">' +
+        '<h3>' + (totalFiltered === 0 ? "Ще немає слів" : "Усе повторено на сьогодні! 🎉") + '</h3>' +
+        '<p class="muted">' + (totalFiltered === 0 ? "Додай перші слова у вкладці «Додати»." : "Ти можеш повторити останні 10 слів поза чергою.") + '</p>' +
+        (totalFiltered > 0 ? '<button class="btn btn-primary" onclick="startCram()">Повторити ще 10 (Cram)</button>' : "") +
+        '</div>';
+    }
+
+    const card = findCard(queue[0]);
+    const sid = safeId(card.id);
+    const cfg = langCfg(card.language);
+    const isRev = state.direction === "reverse";
+    const frontText = isRev ? card.translationUA : card.term;
+    const frontSub = isRev ? cfg.recallPrompt : (cfg.flag + " " + cfg.title);
+    const leechBadge = (card.lapseCount || 0) >= LEECH_THRESHOLD
+      ? '<span class="badge badge-leech">Складне · ' + card.lapseCount + '</span>'
+      : '';
+
+    let body = '<div class="card flashcard">' +
+      '<div class="fc-meta">' + esc(frontSub) + ' · Залишилось: ' + queue.length + leechBadge + '</div>' +
+      '<div class="fc-term">' + esc(frontText) + '</div>';
+
+    if (!isRev) {
+      body += '<div style="display:flex;gap:8px">' +
+        '<button class="btn btn-secondary btn-sm" onclick="speakCard(\'' + sid + '\', false)">🔊 Озвучити</button>' +
+        '<button class="btn btn-secondary btn-sm" onclick="speakCard(\'' + sid + '\', true)">🐢 Повільно</button>' +
+        '</div>';
+    }
+
+    if (state.studyRevealed) {
+      body += '<div style="width:100%;height:1px;background:var(--border);margin:8px 0"></div>';
+      if (isRev) {
+        body += '<div class="fc-trans">' + esc(card.term) + '</div>';
+        body += '<div style="display:flex;gap:8px">' +
+          '<button class="btn btn-secondary btn-sm" onclick="speakCard(\'' + sid + '\', false)">🔊 Озвучити</button>' +
+          '<button class="btn btn-secondary btn-sm" onclick="speakCard(\'' + sid + '\', true)">🐢 Повільно</button>' +
+          '</div>';
+      } else {
+        body += '<div class="fc-trans">' + esc(card.translationUA) + '</div>';
+      }
+      if (langCfg(card.language).supportsEnglishHint && card.englishHint) {
+        body += '<div class="fc-hint">🇬🇧 ' + esc(card.englishHint) + '</div>';
+      }
+      if (card.example) {
+        body += '<div class="fc-example">«' + esc(card.example) + '»</div>';
+      }
+      const studyTags = normalizeTags(card.tags);
+      if (studyTags.length > 0) {
+        body += '<div style="margin-top:4px">' + studyTags.map(function(t) {
+          return '<span class="tag-badge">#' + esc(t) + '</span>';
+        }).join("") + '</div>';
+      }
+    }
+    body += '</div>';
+
+    if (!state.studyRevealed) {
+      body += '<button class="btn btn-primary btn-block" onclick="revealStudyCard(\'' + sid + '\')">Показати відповідь</button>';
+    } else {
+      const nowMs = Date.now();
+      const grades = [
+        { g: 1, title: "Ще раз" },
+        { g: 2, title: "Важко" },
+        { g: 3, title: "Добре" },
+        { g: 4, title: "Легко" }
+      ];
+      body += '<div class="grade-grid">' + grades.map(function(item) {
+        const preview = sm2Schedule(card, item.g, nowMs);
+        return '<button class="grade-btn grade-' + item.g + '" onclick="gradeStudyCard(\'' + sid + '\',' + item.g + ')">' +
+          '<span class="g-title">' + item.title + '</span>' +
+          '<span class="g-iv">' + esc(formatInterval(preview.intervalDays)) + '</span></button>';
+      }).join("") + '</div>';
+    }
+
+    return renderFilterRow() + dirRow + body;
+  }
+
+  function startPairsGame() {
+    const pool = pickPracticeCards(state.cards.filter(matchesFilter), 5);
+    state.pairsPool = pool;
+    state.pairsLeft = shuffle(pool.map(function(c) { return c.id; }));
+    state.pairsRight = shuffle(pool.map(function(c) { return c.id; }));
+    state.pairsSelLeft = null;
+    state.pairsSelRight = null;
+    state.pairsMatched = new Set();
+    state.pairsWrong = null;
+    state.pairsAttempts = 0;
+    state.pairsDone = false;
+  }
+
+  function startChoiceGame() {
+    const pool = state.cards.filter(matchesFilter);
+    if (pool.length < 4) {
+      state.choiceQueue = [];
+      state.choiceCurrent = null;
+      return;
+    }
+    state.choiceQueue = pickPracticeCards(pool, 10).map(function(c) { return c.id; });
+    state.choiceIndex = 0;
+    state.choiceFirstTry = 0;
+    state.choiceMissed = new Set();
+    state.choicePicked = null;
+    state.choiceDone = false;
+    prepareChoiceQuestion();
+  }
+
+  function prepareChoiceQuestion() {
+    const pool = state.cards.filter(matchesFilter);
+    const id = state.choiceQueue[state.choiceIndex];
+    const card = findCard(id);
+    if (!card || pool.length < 4) {
+      state.choiceCurrent = null;
+      return;
+    }
+    const isRev = state.direction === "reverse";
+    const correct = isRev ? card.term : card.translationUA;
+    const decoys = shuffle(pool.filter(function(c) {
+      return c.id !== card.id && (isRev ? c.term : c.translationUA) !== correct;
+    })).slice(0, 3).map(function(c) {
+      return isRev ? c.term : c.translationUA;
+    });
+    const opts = shuffle([correct].concat(decoys));
+    const cfg = langCfg(card.language);
+    state.choiceCurrent = {
+      cardId: card.id,
+      prompt: isRev ? card.translationUA : card.term,
+      sub: isRev ? cfg.choosePrompt : cfg.flag,
+      options: opts,
+      correctIndex: opts.indexOf(correct)
+    };
+    state.choicePicked = null;
+  }
+
+  function startSpellingGame() {
+    const pool = pickPracticeCards(state.cards.filter(matchesFilter), 10);
+    state.spellQueue = pool.map(function(c) { return c.id; });
+    state.spellIndex = 0;
+    state.spellInput = "";
+    state.spellRevealCount = 0;
+    state.spellResult = null;
+    state.spellFirstTry = 0;
+    state.spellMissed = new Set();
+    state.spellDone = false;
+    if (state.spellMode === "audio" && pool.length > 0) {
+      speakText(pool[0].term, pool[0].language, false);
+    }
+  }
+
+  function renderGamesTab() {
+    const gameRow = '<div class="pill-row">' +
+      '<button class="pill' + (state.game === "pairs" ? " active" : "") + '" onclick="selectGame(\'pairs\')">Пари</button>' +
+      '<button class="pill' + (state.game === "choice" ? " active" : "") + '" onclick="selectGame(\'choice\')">Вибір 1 з 4</button>' +
+      '<button class="pill' + (state.game === "spelling" ? " active" : "") + '" onclick="selectGame(\'spelling\')">Правопис</button>' +
+      '</div>';
+
+    const pool = state.cards.filter(matchesFilter);
+    if (pool.length === 0) {
+      return renderFilterRow() + gameRow + '<div class="card empty"><h3>Додай слова для практики</h3><p class="muted">Ігри використовують лише твої реальні слова.</p></div>';
+    }
+
+    if (state.game === "pairs") {
+      if (state.pairsPool.length === 0 || state.pairsPool.some(function(c) { return !findCard(c.id); })) {
+        startPairsGame();
+      }
+      if (state.pairsDone) {
+        return renderFilterRow() + gameRow +
+          '<div class="card empty"><h3>Раунд завершено!</h3><p class="muted">Зібрано пар: ' + state.pairsPool.length + ' · Спроб: ' + state.pairsAttempts + '</p>' +
+          '<button class="btn btn-primary" onclick="restartGame()">Новий раунд</button></div>';
+      }
+      const leftHTML = state.pairsLeft.map(function(id) {
+        const c = findCard(id);
+        const sid = safeId(id);
+        const cls = state.pairsMatched.has(id) ? " matched" :
+          (state.pairsWrong && state.pairsWrong.l === id ? " wrong" : (state.pairsSelLeft === id ? " selected" : ""));
+        return '<button class="match-tile' + cls + '" onclick="pickPairLeft(\'' + sid + '\')">' + esc(flagOf(c.language) + " " + c.term) + '</button>';
+      }).join("");
+      const rightHTML = state.pairsRight.map(function(id) {
+        const c = findCard(id);
+        const sid = safeId(id);
+        const cls = state.pairsMatched.has(id) ? " matched" :
+          (state.pairsWrong && state.pairsWrong.r === id ? " wrong" : (state.pairsSelRight === id ? " selected" : ""));
+        return '<button class="match-tile' + cls + '" onclick="pickPairRight(\'' + sid + '\')">' + esc(c.translationUA) + '</button>';
+      }).join("");
+      return renderFilterRow() + gameRow +
+        '<div class="card"><div class="row-between" style="margin-bottom:10px">' +
+        '<span class="muted">Зібрано: ' + state.pairsMatched.size + ' / ' + state.pairsPool.length + '</span>' +
+        '<button class="btn btn-secondary btn-sm" onclick="restartGame()">Перемішати</button></div>' +
+        '<div class="match-grid"><div class="match-col">' + leftHTML + '</div><div class="match-col">' + rightHTML + '</div></div></div>';
+    }
+
+    if (state.game === "choice") {
+      if (pool.length < 4) {
+        return renderFilterRow() + gameRow + '<div class="card empty"><h3>Потрібно щонайменше 4 слова</h3><p class="muted">Додай ще ' + (4 - pool.length) + ' сл. у цьому фільтрі, щоб грати без вигаданих варіантів.</p></div>';
+      }
+      if (!state.choiceCurrent && !state.choiceDone) startChoiceGame();
+      if (state.choiceDone) {
+        return renderFilterRow() + gameRow +
+          '<div class="card empty"><h3>Раунд завершено!</h3><p class="muted">З першої спроби: ' + state.choiceFirstTry + ' з ' + state.choiceQueue.length + '</p>' +
+          '<button class="btn btn-primary" onclick="restartGame()">Новий раунд</button></div>';
+      }
+      const q = state.choiceCurrent;
+      const optsHTML = q.options.map(function(opt, idx) {
+        let cls = "";
+        if (state.choicePicked !== null) {
+          if (idx === q.correctIndex) cls = " correct";
+          else if (idx === state.choicePicked) cls = " wrong";
+        }
+        return '<button class="choice-opt' + cls + '" onclick="pickChoice(' + idx + ')" ' + (state.choicePicked !== null ? "disabled" : "") + '>' + esc(opt) + '</button>';
+      }).join("");
+      return renderFilterRow() + gameRow +
+        '<div class="pill-row">' +
+        '<button class="pill' + (state.direction === "direct" ? " active" : "") + '" onclick="setDirection(\'direct\')">Іноземна → UA</button>' +
+        '<button class="pill' + (state.direction === "reverse" ? " active" : "") + '" onclick="setDirection(\'reverse\')">UA → Іноземна</button>' +
+        '</div>' +
+        '<div class="card"><div class="row-between" style="margin-bottom:8px"><span class="muted">' + esc(q.sub) + '</span>' +
+        '<span class="muted">' + (state.choiceIndex + 1) + ' / ' + state.choiceQueue.length + '</span></div>' +
+        '<div style="font-size:26px;font-weight:700;text-align:center;margin:14px 0 18px">' + esc(q.prompt) + '</div>' +
+        optsHTML +
+        (state.choicePicked !== null ? '<button class="btn btn-primary btn-block" style="margin-top:6px" onclick="nextChoice()">Далі →</button>' : '') +
+        '</div>';
+    }
+
+    // Spelling
+    if (state.spellQueue.length === 0 && !state.spellDone) startSpellingGame();
+    const modeRow = '<div class="pill-row">' +
+      '<button class="pill' + (state.spellMode === "meaning" ? " active" : "") + '" onclick="setSpellMode(\'meaning\')">За перекладом</button>' +
+      '<button class="pill' + (state.spellMode === "audio" ? " active" : "") + '" onclick="setSpellMode(\'audio\')">На слух 🔊</button>' +
+      '</div>';
+
+    if (state.spellDone) {
+      return renderFilterRow() + gameRow + modeRow +
+        '<div class="card empty"><h3>Раунд завершено!</h3><p class="muted">Правильно з першої спроби: ' + state.spellFirstTry + ' з ' + state.spellQueue.length + '</p>' +
+        '<button class="btn btn-primary" onclick="restartGame()">Новий раунд</button></div>';
+    }
+    const card = findCard(state.spellQueue[state.spellIndex]);
+    if (!card) {
+      startSpellingGame();
+      return renderGamesTab();
+    }
+    const sid = safeId(card.id);
+    const promptHTML = state.spellMode === "audio"
+      ? '<div style="display:flex;justify-content:center;gap:8px;margin:14px 0">' +
+        '<button class="btn btn-primary" onclick="speakCard(\'' + sid + '\', false)">🔊 Прослухати</button>' +
+        '<button class="btn btn-secondary" onclick="speakCard(\'' + sid + '\', true)">🐢 Повільно</button></div>'
+      : '<div style="font-size:24px;font-weight:700;text-align:center;margin:10px 0">' + esc(card.translationUA) + '</div>' +
+        (card.language === "fr" && card.englishHint ? '<div class="fc-hint" style="text-align:center;margin-bottom:8px">🇬🇧 ' + esc(card.englishHint) + '</div>' : '');
+
+    const cfg = langCfg(card.language);
+    const spellAccents = cfg.diacritics.length > 0
+      ? '<div class="accent-bar">' + cfg.diacritics.map(function(ch, idx) {
+          return '<button type="button" class="accent-btn" onclick="insertSpellAccentIdx(' + idx + ')">' + esc(ch) + '</button>';
+        }).join("") + '</div>'
+      : '';
+
+    let resHTML = '';
+    if (state.spellResult) {
+      const cls = state.spellResult.kind === "exact" ? "var(--green)" : (state.spellResult.kind === "near" ? "var(--orange)" : "var(--red)");
+      const typedChars = Array.from(toNFC(state.spellInput));
+      const diffHTML = Array.from(toNFC(card.term)).map(function(ch, idx) {
+        const typed = typedChars[idx] || "";
+        const ok = typed.toLowerCase() === ch.toLowerCase();
+        return '<span class="diff-ch ' + (ok ? "diff-ok" : "diff-bad") + '">' + esc(ch) + '</span>';
+      }).join("");
+      const exHTML = card.example ? '<div class="fc-example" style="margin-top:6px">«' + esc(card.example) + '»</div>' : '';
+      resHTML = '<div style="margin-top:12px;text-align:center">' +
+        '<div style="font-weight:700;color:' + cls + '">' + esc(state.spellResult.note) + '</div>' +
+        '<div class="diff-row">' + diffHTML + '</div>' +
+        exHTML +
+        '<button class="btn btn-primary btn-block" style="margin-top:8px" onclick="nextSpelling()">Далі →</button></div>';
+    }
+
+    return renderFilterRow() + gameRow + modeRow +
+      '<div class="card"><div class="row-between"><span class="muted">' + cfg.flag + ' Правопис</span>' +
+      '<span class="muted">' + (state.spellIndex + 1) + ' / ' + state.spellQueue.length + '</span></div>' +
+      promptHTML +
+      (state.spellRevealCount > 0 ? '<div style="text-align:center;font-family:monospace;font-size:18px;letter-spacing:2px;margin-bottom:8px;color:var(--muted)">' + esc(maskedHint(card.term, state.spellRevealCount)) + '</div>' : '') +
+      '<input id="spellInput" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" placeholder="Введи слово..." value="' + esc(state.spellInput) + '" oninput="onSpellInput(this.value)" onkeydown="onSpellKeyDown(event)" ' + (state.spellResult ? "disabled" : "") + '>' +
+      spellAccents +
+      (!state.spellResult
+        ? '<div style="display:flex;gap:8px;margin-top:10px">' +
+          '<button class="btn btn-secondary" onclick="revealSpellLetter()">Підказка</button>' +
+          '<button class="btn btn-primary" style="flex:1" onclick="checkSpellAnswer()">Перевірити</button></div>'
+        : resHTML) +
+      '</div>';
+  }
+
+  function renderDictItemsHTML() {
+    const q = toNFC(state.search).trim().toLowerCase();
+    const cleanTagQ = q.startsWith("#") ? q.slice(1) : q;
+    const list = state.cards.filter(function(c) {
+      if (!matchesFilter(c)) return false;
+      if (!q) return true;
+      const tags = normalizeTags(c.tags);
+      return toNFC(c.term).toLowerCase().includes(q) ||
+        toNFC(c.translationUA).toLowerCase().includes(q) ||
+        (c.englishHint && toNFC(c.englishHint).toLowerCase().includes(q)) ||
+        (c.example && toNFC(c.example).toLowerCase().includes(q)) ||
+        (cleanTagQ && tags.some(function(t) { return t.toLowerCase().includes(cleanTagQ); }));
+    });
+
+    if (list.length === 0) {
+      return '<div class="empty"><p class="muted">Нічого не знайдено</p></div>';
+    }
+    const nowMs = Date.now();
+    return list.map(function(c) {
+      const sid = safeId(c.id);
+      const stage = maturityStage(c);
+      const badgeCls = stage === "Засвоєне" ? "badge-mastered" : (stage === "Вивчається" ? "badge-learning" : "");
+      const leechHTML = (c.lapseCount || 0) >= LEECH_THRESHOLD
+        ? '<span class="badge badge-leech">Складне · ' + c.lapseCount + '</span>'
+        : '';
+      const exHTML = c.example ? '<div class="dict-example">«' + esc(c.example) + '»</div>' : '';
+      const tags = normalizeTags(c.tags);
+      const tagsHTML = tags.length > 0
+        ? '<div style="margin-top:3px">' + tags.map(function(t) {
+            return '<span class="tag-badge">#' + esc(t) + '</span>';
+          }).join("") + '</div>'
+        : '';
+      return '<div class="dict-item">' +
+        '<div style="font-size:20px">' + flagOf(c.language) + '</div>' +
+        '<div class="dict-body">' +
+        '<div class="dict-term">' + esc(c.term) +
+        (isDue(c, nowMs) ? '<span class="badge badge-due">Повторити</span>' : '') +
+        leechHTML +
+        '<span class="badge ' + badgeCls + '">' + esc(stage) + '</span></div>' +
+        '<div class="dict-trans">' + esc(c.translationUA) + (langCfg(c.language).supportsEnglishHint && c.englishHint ? " · 🇬🇧 " + esc(c.englishHint) : "") + '</div>' +
+        exHTML +
+        tagsHTML +
+        '</div>' +
+        '<button class="btn btn-secondary btn-sm" onclick="speakCard(\'' + sid + '\', false)">🔊</button>' +
+        '<button class="btn btn-secondary btn-sm" onclick="openEditModal(\'' + sid + '\')">✎</button>' +
+        '</div>';
+    }).join("");
+  }
+
+  function renderDictTab() {
+    const due = dueCards().length;
+    const statsHTML = '<div class="stats-strip">' +
+      '<div class="stat-box"><div class="stat-val" style="color:var(--accent)">' + state.cards.length + '</div><div class="stat-lbl">Усього</div></div>' +
+      '<div class="stat-box"><div class="stat-val" style="color:var(--orange)">' + due + '</div><div class="stat-lbl">На сьогодні</div></div>' +
+      '<div class="stat-box"><div class="stat-val" style="color:var(--green)">' + todayReviewedCount() + '</div><div class="stat-lbl">Сьогодні</div></div>' +
+      '<div class="stat-box"><div class="stat-val" style="color:var(--red)">' + streakDays() + '</div><div class="stat-lbl">Серія</div></div>' +
+      '</div>';
+
+    const androidIOBar = PLATFORM === "android"
+      ? '<div style="display:flex;gap:8px;margin-bottom:12px">' +
+        '<button type="button" class="btn btn-secondary btn-sm" style="flex:1" onclick="triggerAndroidImport()">📥 Імпорт</button>' +
+        '<button type="button" class="btn btn-secondary btn-sm" style="flex:1" onclick="triggerAndroidExport(\'json\')" ' + (state.cards.length === 0 ? 'disabled' : '') + '>📤 JSON</button>' +
+        '<button type="button" class="btn btn-secondary btn-sm" style="flex:1" onclick="triggerAndroidExport(\'tsv\')" ' + (state.cards.length === 0 ? 'disabled' : '') + '>📤 Anki .tsv</button>' +
+        '</div>'
+      : '';
+
+    return statsHTML +
+      renderFilterRow() +
+      androidIOBar +
+      '<div class="card">' +
+      '<input id="dictSearchInput" type="text" placeholder="Пошук слова або перекладу..." value="' + esc(state.search) + '" oninput="onSearchInput(this.value)" style="margin-bottom:10px">' +
+      '<div id="dictItemsWrap">' + renderDictItemsHTML() + '</div>' +
+      '</div>';
+  }
+
+  function renderModal() {
+    const root = document.getElementById("modalRoot");
+    if (!state.editingId) { root.innerHTML = ""; return; }
+    const card = findCard(state.editingId);
+    if (!card) { state.editingId = null; root.innerHTML = ""; return; }
+    const sid = safeId(card.id);
+    root.innerHTML = '<div class="modal-backdrop" onclick="if(event.target===this)closeModal()">' +
+      '<div class="modal-sheet">' +
+      '<div class="row-between" style="margin-bottom:10px"><strong>Редагувати слово</strong><button class="btn btn-secondary btn-sm" onclick="closeModal()">Закрити</button></div>' +
+      '<label class="field-label"><span>Слово</span></label>' +
+      '<input id="edTerm" type="text" value="' + esc(card.term) + '">' +
+      '<label class="field-label"><span>🇺🇦 Переклад</span></label>' +
+      '<input id="edUA" type="text" value="' + esc(card.translationUA) + '">' +
+      '<label class="field-label"><span>🇬🇧 Підказка (для FR)</span></label>' +
+      '<input id="edEN" type="text" value="' + esc(card.englishHint || "") + '">' +
+      '<label class="field-label"><span>Приклад</span></label>' +
+      '<input id="edEx" type="text" value="' + esc(card.example || "") + '">' +
+      '<label class="field-label"><span>Теги (необов’язково)</span></label>' +
+      '<div class="chips">' + availableTagOptions().map(function(t, idx) {
+        return '<button type="button" class="tag-chip' + (state.editTags.includes(t) ? ' active' : '') + '" onclick="toggleEditTagIdx(' + idx + ')">#' + esc(t) + '</button>';
+      }).join("") + '</div>' +
+      '<input id="edCustomTags" type="text" placeholder="Свої теги через кому" value="' + esc(state.editCustomTag) + '" oninput="onEditCustomTagInput(this.value)" style="margin-top:8px;font-size:14px;padding:8px 11px">' +
+      '<div style="display:flex;gap:8px;margin-top:14px">' +
+      '<button class="btn btn-danger" onclick="deleteCardById(\'' + sid + '\')">Видалити</button>' +
+      '<button class="btn btn-secondary" onclick="resetCardProgress(\'' + sid + '\')">Скинути</button>' +
+      '<button class="btn btn-primary" style="flex:1" onclick="saveEditCard(\'' + sid + '\')">Зберегти</button>' +
+      '</div></div></div>';
+  }
+
+  function render() {
+    renderTabBar();
+    const app = document.getElementById("app");
+    if (state.tab === "add") app.innerHTML = renderAddTab();
+    else if (state.tab === "study") app.innerHTML = renderStudyTab();
+    else if (state.tab === "games") app.innerHTML = renderGamesTab();
+    else app.innerHTML = renderDictTab();
+    if (state.tab === "add") renderAddDynamicFields();
+    renderModal();
+  }
+
+  // Global handlers
+  window.switchTab = function(tab) {
+    flushSaveNow();
+    state.tab = tab;
+    state.studyRevealed = false;
+    render();
+  };
+  window.setLangFilter = function(f) {
+    state.langFilter = f;
+    state.studyCram = false;
+    state.studyRevealed = false;
+    refreshStudyQueue();
+    state.pairsPool = [];
+    state.choiceCurrent = null;
+    state.choiceDone = false;
+    state.spellQueue = [];
+    state.spellDone = false;
+    render();
+  };
+  window.setTagFilter = function(tag) {
+    state.tagFilter = normalizeTag(tag);
+    state.studyCram = false;
+    state.studyRevealed = false;
+    refreshStudyQueue();
+    state.pairsPool = [];
+    state.choiceCurrent = null;
+    state.choiceDone = false;
+    state.spellQueue = [];
+    state.spellDone = false;
+    render();
+  };
+  window.toggleAddTagsSection = function() {
+    state.showAddTags = !state.showAddTags;
+    render();
+  };
+  window.toggleAddTagIdx = function(idx) {
+    const tag = availableTagOptions()[idx];
+    if (!tag) return;
+    const pos = state.addTags.indexOf(tag);
+    if (pos === -1) state.addTags.push(tag);
+    else state.addTags.splice(pos, 1);
+    render();
+  };
+  window.onAddCustomTagInput = function(val) {
+    state.addCustomTag = val;
+  };
+  window.toggleEditTagIdx = function(idx) {
+    const tag = availableTagOptions()[idx];
+    if (!tag) return;
+    const customEl = document.getElementById("edCustomTags");
+    if (customEl) state.editCustomTag = customEl.value;
+    const pos = state.editTags.indexOf(tag);
+    if (pos === -1) state.editTags.push(tag);
+    else state.editTags.splice(pos, 1);
+    renderModal();
+  };
+  window.onEditCustomTagInput = function(val) {
+    state.editCustomTag = val;
+  };
+  window.setDirection = function(dir) {
+    state.direction = dir;
+    state.studyRevealed = false;
+    if (state.game === "choice") startChoiceGame();
+    render();
+  };
+  window.setAddLang = function(lang) {
+    state.addLang = lang;
+    state.addLangLocked = true;
+    if (!langCfg(lang).supportsEnglishHint) state.addEN = "";
+    render();
+    if (state.addTerm.trim()) window.triggerTranslateNow(false);
+  };
+  window.onAddTermInput = function(val) {
+    state.addTerm = val;
+    if (!val.trim()) {
+      state.addUA = "";
+      state.addEN = "";
+      state.addAlternatives = [];
+      state.addLangLocked = false;
+      state.addUserEditedUA = false;
+      state.addUserEditedEN = false;
+      state.addTranslating = false;
+      renderAddDynamicFields();
+      return;
+    }
+    if (!state.addLangLocked) {
+      const detected = detectLang(val, state.addLang);
+      if (detected !== state.addLang) {
+        state.addLang = detected;
+        const btns = document.querySelectorAll("#app .card .pill-row .pill");
+        LANG_KEYS.forEach(function(k, i) {
+          if (btns[i]) btns[i].classList.toggle("active", detected === k);
+        });
+      }
+    }
+    renderAddDynamicFields();
+    clearTimeout(state.translateTimer);
+    state.translateTimer = setTimeout(function() { window.triggerTranslateNow(false); }, 420);
+  };
+  window.onAddUAInput = function(val) {
+    state.addUA = val;
+    state.addUserEditedUA = !!val.trim();
+    const saveBtn = document.getElementById("addSaveBtn");
+    if (saveBtn) saveBtn.disabled = !state.addTerm.trim() || !state.addUA.trim();
+  };
+  window.onAddENInput = function(val) {
+    state.addEN = val;
+    state.addUserEditedEN = !!val.trim();
+  };
+  window.onAddExInput = function(val) {
+    state.addEx = val;
+  };
+  window.triggerTranslateNow = function(force) {
+    const q = state.addTerm.trim();
+    if (!q) return;
+    if (force) {
+      state.addUserEditedUA = false;
+      state.addUserEditedEN = false;
+    }
+    state.translateReqId++;
+    state.addTranslating = true;
+    renderAddDynamicFields();
+    if (ANDROID && typeof ANDROID.translateAsync === "function") {
+      try {
+        ANDROID.translateAsync(state.addLang, !!langCfg(state.addLang).supportsEnglishHint, state.translateReqId, q);
+      } catch (e) {
+        state.addTranslating = false;
+        renderAddDynamicFields();
+      }
+      return;
+    }
+    sendBridge("slovo://translate?lang=" + encodeURIComponent(state.addLang) + "&hint=" + (langCfg(state.addLang).supportsEnglishHint ? "1" : "0") + "&id=" + state.translateReqId + "&q=" + encodeURIComponent(q));
+  };
+  window.insertAccentIdx = function(idx) {
+    const list = langCfg(state.addLang).diacritics;
+    const ch = list[idx];
+    if (!ch) return;
+    const input = document.getElementById("addTerm");
+    if (!input) return;
+    const start = input.selectionStart || state.addTerm.length;
+    const end = input.selectionEnd || start;
+    state.addTerm = state.addTerm.slice(0, start) + ch + state.addTerm.slice(end);
+    input.value = state.addTerm;
+    input.focus();
+    input.setSelectionRange(start + ch.length, start + ch.length);
+    window.onAddTermInput(state.addTerm);
+  };
+  window.insertSpellAccentIdx = function(idx) {
+    const card = findCard(state.spellQueue[state.spellIndex]);
+    const list = card ? langCfg(card.language).diacritics : [];
+    const ch = list[idx];
+    if (!ch) return;
+    const input = document.getElementById("spellInput");
+    if (!input) return;
+    state.spellInput = input.value;
+    const start = input.selectionStart || state.spellInput.length;
+    const end = input.selectionEnd || start;
+    state.spellInput = state.spellInput.slice(0, start) + ch + state.spellInput.slice(end);
+    input.value = state.spellInput;
+    input.focus();
+    input.setSelectionRange(start + ch.length, start + ch.length);
+  };
+  window.pickAltIdx = function(idx) {
+    const alt = state.addAlternatives[idx];
+    if (!alt) return;
+    state.addUA = alt;
+    state.addUserEditedUA = true;
+    renderAddDynamicFields();
+  };
+  window.saveNewCard = function() {
+    const termEl = document.getElementById("addTerm");
+    const uaEl = document.getElementById("addUA");
+    const enEl = document.getElementById("addEN");
+    const exEl = document.getElementById("addEx");
+    const tagEl = document.getElementById("addCustomTag");
+    if (termEl) state.addTerm = termEl.value;
+    if (uaEl) state.addUA = uaEl.value;
+    if (enEl) state.addEN = enEl.value;
+    if (exEl) state.addEx = exEl.value;
+    if (tagEl) state.addCustomTag = tagEl.value;
+
+    const term = toNFC(state.addTerm).trim();
+    const ua = toNFC(state.addUA).trim();
+    const en = toNFC(state.addEN).trim();
+    const ex = toNFC(state.addEx).trim();
+    const finalTags = normalizeTags(state.addTags.concat(parseTagsInput(state.addCustomTag)));
+    if (!term || !ua) return;
+    const now = new Date().toISOString();
+    const card = {
+      id: genUUID(),
+      term: term,
+      translationUA: ua,
+      englishHint: langCfg(state.addLang).supportsEnglishHint && en ? en : null,
+      example: ex ? ex : null,
+      alternatives: state.addAlternatives.map(function(a) { return toNFC(a).trim(); }).filter(Boolean),
+      tags: finalTags,
+      language: state.addLang,
+      repetition: 0,
+      intervalDays: 0,
+      easeFactor: 2.5,
+      dueDate: now,
+      lastReviewedAt: null,
+      reviewCount: 0,
+      lapseCount: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    state.cards.unshift(card);
+    state.addTerm = "";
+    state.addUA = "";
+    state.addEN = "";
+    state.addEx = "";
+    state.addTags = [];
+    state.addCustomTag = "";
+    state.showAddTags = false;
+    state.addAlternatives = [];
+    state.addLangLocked = false;
+    state.addUserEditedUA = false;
+    state.addUserEditedEN = false;
+    state.addTranslating = false;
+    refreshStudyQueue();
+    saveState(120);
+    toast("Збережено ✓");
+    render();
+  };
+  window.revealStudyCard = function(id) {
+    const card = findCard(id);
+    if (!card) return;
+    state.studyRevealed = true;
+    const autoSpeak = !state.settings || state.settings.autoSpeakOnReveal !== false;
+    if (autoSpeak) speakText(card.term, card.language, false);
+    render();
+  };
+  window.speakCard = function(id, slow) {
+    const card = findCard(id);
+    if (!card) return;
+    speakText(card.term, card.language, !!slow);
+  };
+  window.gradeStudyCard = function(id, grade) {
+    const idx = state.cards.findIndex(function(c) { return String(c.id) === String(id); });
+    if (idx === -1) return;
+    const nowMs = Date.now();
+    const updated = sm2Schedule(state.cards[idx], grade, nowMs);
+    state.cards[idx] = updated;
+    state.reviewLogs.push({
+      id: genUUID(),
+      cardId: updated.id,
+      timestamp: new Date(nowMs).toISOString(),
+      grade: grade,
+      mode: "flashcard"
+    });
+    state.studyQueue.shift();
+    if (grade === 1 && !state.studyCram) {
+      state.studyQueue.push(updated.id);
+    }
+    state.studyRevealed = false;
+    saveState(state.studyQueue.length === 0 ? 120 : 2500);
+    render();
+  };
+  window.startCram = function() {
+    const pool = state.cards.filter(matchesFilter).slice().sort(function(a, b) {
+      return Date.parse(a.lastReviewedAt || 0) - Date.parse(b.lastReviewedAt || 0);
+    }).slice(0, 10);
+    state.studyQueue = pool.map(function(c) { return c.id; });
+    state.studyCram = true;
+    state.studyRevealed = false;
+    render();
+  };
+  window.selectGame = function(g) {
+    state.game = g;
+    render();
+  };
+  window.restartGame = function() {
+    if (state.game === "pairs") startPairsGame();
+    else if (state.game === "choice") startChoiceGame();
+    else startSpellingGame();
+    render();
+  };
+  window.pickPairLeft = function(id) {
+    if (state.pairsMatched.has(id) || state.pairsWrong) return;
+    state.pairsSelLeft = id;
+    checkPairMatch();
+  };
+  window.pickPairRight = function(id) {
+    if (state.pairsMatched.has(id) || state.pairsWrong) return;
+    state.pairsSelRight = id;
+    checkPairMatch();
+  };
+  function checkPairMatch() {
+    if (!state.pairsSelLeft || !state.pairsSelRight) { render(); return; }
+    state.pairsAttempts++;
+    if (state.pairsSelLeft === state.pairsSelRight) {
+      state.pairsMatched.add(state.pairsSelLeft);
+      state.pairsSelLeft = null;
+      state.pairsSelRight = null;
+      if (state.pairsMatched.size >= state.pairsPool.length) state.pairsDone = true;
+      render();
+    } else {
+      state.pairsWrong = { l: state.pairsSelLeft, r: state.pairsSelRight };
+      render();
+      setTimeout(function() {
+        state.pairsWrong = null;
+        state.pairsSelLeft = null;
+        state.pairsSelRight = null;
+        render();
+      }, 420);
+    }
+  }
+  window.pickChoice = function(idx) {
+    if (!state.choiceCurrent || state.choicePicked !== null) return;
+    state.choicePicked = idx;
+    const isCorrect = idx === state.choiceCurrent.correctIndex;
+    const cid = state.choiceCurrent.cardId;
+    if (isCorrect) {
+      if (!state.choiceMissed.has(cid)) state.choiceFirstTry++;
+    } else {
+      state.choiceMissed.add(cid);
+      if (!state.choiceQueue.slice(state.choiceIndex + 1).includes(cid)) {
+        state.choiceQueue.push(cid);
+      }
+    }
+    render();
+  };
+  window.nextChoice = function() {
+    state.choiceIndex++;
+    if (state.choiceIndex >= state.choiceQueue.length) state.choiceDone = true;
+    else prepareChoiceQuestion();
+    render();
+  };
+  window.setSpellMode = function(mode) {
+    state.spellMode = mode;
+    startSpellingGame();
+    render();
+  };
+  window.onSpellInput = function(val) {
+    state.spellInput = val;
+  };
+  window.onSpellKeyDown = function(ev) {
+    if (ev && ev.key === "Enter") {
+      ev.preventDefault();
+      if (!state.spellResult) window.checkSpellAnswer();
+      else window.nextSpelling();
+    }
+  };
+  window.revealSpellLetter = function() {
+    const el = document.getElementById("spellInput");
+    if (el) state.spellInput = el.value;
+    state.spellRevealCount++;
+    render();
+  };
+  window.checkSpellAnswer = function() {
+    const card = findCard(state.spellQueue[state.spellIndex]);
+    if (!card) return;
+    const el = document.getElementById("spellInput");
+    if (el) state.spellInput = el.value;
+    if (!toNFC(state.spellInput).trim()) return;
+    const res = checkSpelling(card.term, state.spellInput, card.language);
+    state.spellResult = res;
+    if (res.kind === "exact" || res.kind === "near") {
+      if (!state.spellMissed.has(card.id)) state.spellFirstTry++;
+    } else {
+      state.spellMissed.add(card.id);
+      if (!state.spellQueue.slice(state.spellIndex + 1).includes(card.id)) {
+        state.spellQueue.push(card.id);
+      }
+    }
+    speakText(card.term, card.language, false);
+    render();
+  };
+  window.nextSpelling = function() {
+    state.spellIndex++;
+    state.spellInput = "";
+    state.spellRevealCount = 0;
+    state.spellResult = null;
+    if (state.spellIndex >= state.spellQueue.length) {
+      state.spellDone = true;
+    } else if (state.spellMode === "audio") {
+      const next = findCard(state.spellQueue[state.spellIndex]);
+      if (next) speakText(next.term, next.language, false);
+    }
+    render();
+  };
+  window.onSearchInput = function(val) {
+    state.search = val;
+    const wrap = document.getElementById("dictItemsWrap");
+    if (wrap) {
+      wrap.innerHTML = renderDictItemsHTML();
+    } else {
+      render();
+    }
+  };
+  window.openEditModal = function(id) {
+    const card = findCard(id);
+    if (!card) return;
+    state.editingId = id;
+    state.editTags = normalizeTags(card.tags);
+    state.editCustomTag = "";
+    renderModal();
+  };
+  window.closeModal = function() {
+    state.editingId = null;
+    state.editTags = [];
+    state.editCustomTag = "";
+    renderModal();
+  };
+  window.saveEditCard = function(id) {
+    const idx = state.cards.findIndex(function(c) { return String(c.id) === String(id); });
+    if (idx === -1) return;
+    const term = toNFC(document.getElementById("edTerm").value || "").trim();
+    const ua = toNFC(document.getElementById("edUA").value || "").trim();
+    const en = toNFC(document.getElementById("edEN").value || "").trim();
+    const ex = toNFC(document.getElementById("edEx").value || "").trim();
+    const tagEl = document.getElementById("edCustomTags");
+    const finalTags = normalizeTags(state.editTags.concat(parseTagsInput(tagEl ? tagEl.value : state.editCustomTag)));
+    if (!term || !ua) return;
+    const updated = Object.assign({}, state.cards[idx], {
+      term: term,
+      translationUA: ua,
+      englishHint: langCfg(state.cards[idx].language).supportsEnglishHint && en ? en : null,
+      example: ex || null,
+      tags: finalTags,
+      updatedAt: new Date().toISOString()
+    });
+    state.cards[idx] = updated;
+    state.editingId = null;
+    state.editTags = [];
+    state.editCustomTag = "";
+    saveState(120);
+    toast("Оновлено ✓");
+    render();
+  };
+  window.resetCardProgress = function(id) {
+    const idx = state.cards.findIndex(function(c) { return String(c.id) === String(id); });
+    if (idx === -1) return;
+    const now = new Date().toISOString();
+    state.cards[idx] = Object.assign({}, state.cards[idx], {
+      repetition: 0,
+      intervalDays: 0,
+      easeFactor: 2.5,
+      dueDate: now,
+      lastReviewedAt: null,
+      reviewCount: 0,
+      lapseCount: 0,
+      updatedAt: now
+    });
+    state.editingId = null;
+    refreshStudyQueue();
+    saveState();
+    toast("Прогрес скинуто");
+    render();
+  };
+  window.deleteCardById = function(id) {
+    state.cards = state.cards.filter(function(c) { return String(c.id) !== String(id); });
+    if (!state.deletedCardIDs.includes(id)) state.deletedCardIDs.push(id);
+    state.editingId = null;
+    refreshStudyQueue();
+    saveState();
+    toast("Видалено");
+    render();
+  };
+
+  window.triggerAndroidImport = function() {
+    if (ANDROID && typeof ANDROID.requestImportFile === "function") {
+      flushSaveNow();
+      ANDROID.requestImportFile();
+    }
+  };
+  window.triggerAndroidExport = function(fmt) {
+    if (ANDROID && typeof ANDROID.requestExportFile === "function") {
+      flushSaveNow();
+      ANDROID.requestExportFile(String(fmt || "json"));
+    }
+  };
+  window.__onAndroidImportComplete = function(res) {
+    if (!res || !res.ok || !res.payload) {
+      toast(res && res.error ? res.error : "Помилка імпорту");
+      return;
+    }
+    const p = res.payload;
+    state.cards = Array.isArray(p.cards) ? p.cards : [];
+    state.deletedCardIDs = Array.isArray(p.deletedCardIDs) ? p.deletedCardIDs : [];
+    state.reviewLogs = Array.isArray(p.reviewLogs) ? p.reviewLogs : [];
+    state.studyCram = false;
+    state.studyRevealed = false;
+    refreshStudyQueue();
+    state.pairsPool = [];
+    state.choiceCurrent = null;
+    state.choiceDone = false;
+    state.spellQueue = [];
+    state.spellDone = false;
+    markSaved();
+    render();
+    toast("Імпортовано / оновлено: " + (res.changed || 0) + " ✓");
+  };
+  window.__onAndroidExportComplete = function(res) {
+    if (res && res.ok) {
+      toast("Експортовано " + (res.count || 0) + " слів ✓");
+    } else if (res && res.error) {
+      toast(res.error);
+    } else {
+      toast("Помилка експорту");
+    }
+  };
+
+  markSaved();
+  render();
+})();
+</script>
+</body>
+</html>
