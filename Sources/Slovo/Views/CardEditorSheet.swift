@@ -120,7 +120,7 @@ struct CardEditorSheet: View {
                 TagPickerBar(
                     selectedTags: $selectedTags,
                     customInput: $customTagInput,
-                    existingTags: store.allTags
+                    existingTags: store.allTagsByFrequency
                 )
             }
 

@@ -159,7 +159,7 @@ struct QuickAddView: View {
     private var termInputSection: some View {
         HStack(spacing: 8) {
             TextField(
-                selectedLanguage == .french ? "Слово або фраза (напр. l'écureuil)..." : "Word or phrase...",
+                selectedLanguage.termPlaceholder,
                 text: $term
             )
             .textFieldStyle(.plain)
@@ -372,7 +372,7 @@ struct QuickAddView: View {
                 TagPickerBar(
                     selectedTags: $selectedTags,
                     customInput: $customTagInput,
-                    existingTags: store.allTags
+                    existingTags: store.allTagsByFrequency
                 )
             }
         }

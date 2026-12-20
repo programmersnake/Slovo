@@ -2,17 +2,29 @@ import Foundation
 
 public enum SpellingResult: Equatable, Sendable {
     case exact
+    case synonym(matched: String, expected: String)
     case nearMatch(reason: String, expected: String)
     case incorrect(expected: String)
+
+    public var isPass: Bool {
+        switch self {
+        case .exact, .synonym, .nearMatch: return true
+        case .incorrect: return false
+        }
+    }
 }
 
 public enum SpellingChecker {
+    private static let apostropheSet = CharacterSet(charactersIn: "'")
+    private static let optionalPunctuationSet = CharacterSet(charactersIn: ".,!?;:\"“”„«»…¡¿()[]")
+
     public static func normalize(_ text: String) -> String {
         var result = text
             .precomposedStringWithCanonicalMapping
             .replacingOccurrences(of: "’", with: "'")
             .replacingOccurrences(of: "‘", with: "'")
             .replacingOccurrences(of: "ʼ", with: "'")
+            .replacingOccurrences(of: "`", with: "'")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         // Strip trailing parenthetical annotations like "(f)", "(m)", "(pl)"
@@ -20,38 +32,124 @@ public enum SpellingChecker {
             result.removeSubrange(range)
         }
 
-        // Collapse internal whitespace
-        let components = result.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+        // Ignore sentence punctuation and dashes while keeping `/` and internal apostrophes
+        result = result.replacingOccurrences(
+            of: #"[.,!?;:"“”„«»…¡¿()\[\]\-–—]"#,
+            with: " ",
+            options: .regularExpression
+        )
+
+        // Collapse internal whitespace and trim stray leading/trailing apostrophes
+        let components = result
+            .components(separatedBy: .whitespacesAndNewlines)
+            .map { $0.trimmingCharacters(in: apostropheSet) }
+            .filter { !$0.isEmpty }
         return components.joined(separator: " ").lowercased()
     }
 
-    public static func check(expected: String, actual: String, language: StudyLanguage) -> SpellingResult {
-        let normalizedExpected = normalize(expected)
-        let normalizedActual = normalize(actual)
-
-        guard !normalizedActual.isEmpty else {
+    public static func check(
+        expected: String,
+        actual: String,
+        language: StudyLanguage,
+        acceptedSynonyms: [String] = []
+    ) -> SpellingResult {
+        let actualNorm = normalize(actual)
+        guard !actualNorm.isEmpty else {
             return .incorrect(expected: expected)
         }
+        let actualExpanded = language.expandContractions(actualNorm)
 
-        if normalizedExpected == normalizedActual {
+        let expectedVariants = expandSlashVariants(expected)
+        var firstNear: SpellingResult?
+        for variant in expectedVariants {
+            let res = compareSingle(
+                expected: variant,
+                actualNorm: actualNorm,
+                actualExpanded: actualExpanded,
+                language: language
+            )
+            switch res {
+            case .exact:
+                return .exact
+            case .nearMatch(let reason, _):
+                if firstNear == nil {
+                    firstNear = .nearMatch(reason: reason, expected: expected)
+                }
+            case .synonym, .incorrect:
+                break
+            }
+        }
+        if let firstNear {
+            return firstNear
+        }
+
+        for syn in acceptedSynonyms {
+            for variant in expandSlashVariants(syn) {
+                let res = compareSingle(
+                    expected: variant,
+                    actualNorm: actualNorm,
+                    actualExpanded: actualExpanded,
+                    language: language
+                )
+                switch res {
+                case .exact, .nearMatch:
+                    return .synonym(matched: syn, expected: expected)
+                case .synonym, .incorrect:
+                    break
+                }
+            }
+        }
+
+        return .incorrect(expected: expected)
+    }
+
+    private static func expandSlashVariants(_ term: String) -> [String] {
+        var variants: [String] = [term]
+        if term.contains("/") {
+            let parts = term
+                .split(separator: "/")
+                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            for part in parts where !variants.contains(part) {
+                variants.append(part)
+            }
+        }
+        return variants
+    }
+
+    private static func compareSingle(
+        expected: String,
+        actualNorm: String,
+        actualExpanded: String,
+        language: StudyLanguage
+    ) -> SpellingResult {
+        let expNorm = normalize(expected)
+        guard !expNorm.isEmpty else {
+            return .incorrect(expected: expected)
+        }
+        let expExpanded = language.expandContractions(expNorm)
+
+        if expNorm == actualNorm || expExpanded == actualExpanded {
             return .exact
         }
 
-        let foldedExpected = normalizedExpected.folding(options: .diacriticInsensitive, locale: Locale(identifier: language.voiceLocale))
-        let foldedActual = normalizedActual.folding(options: .diacriticInsensitive, locale: Locale(identifier: language.voiceLocale))
+        let locale = Locale(identifier: language.voiceLocale)
+        let foldedExp = expNorm.folding(options: .diacriticInsensitive, locale: locale)
+        let foldedAct = actualNorm.folding(options: .diacriticInsensitive, locale: locale)
+        let foldedExpExpanded = expExpanded.folding(options: .diacriticInsensitive, locale: locale)
+        let foldedActExpanded = actualExpanded.folding(options: .diacriticInsensitive, locale: locale)
 
-        if foldedExpected == foldedActual {
+        if foldedExp == foldedAct || foldedExpExpanded == foldedActExpanded {
             return .nearMatch(reason: "Майже! Зверни увагу на діакритичні знаки / наголоси", expected: expected)
         }
 
         if !language.articlePrefixes.isEmpty {
-            let coreExpected = stripArticle(normalizedExpected, prefixes: language.articlePrefixes)
-            let coreActual = stripArticle(normalizedActual, prefixes: language.articlePrefixes)
-            if coreExpected != normalizedExpected {
+            let coreExpected = stripArticle(expNorm, prefixes: language.articlePrefixes)
+            let coreActual = stripArticle(actualNorm, prefixes: language.articlePrefixes)
+            if coreExpected != expNorm {
                 if coreExpected == coreActual {
                     return .nearMatch(reason: "Слово правильне, але не забудь артикль", expected: expected)
                 }
-                let locale = Locale(identifier: language.voiceLocale)
                 let foldedCoreExpected = coreExpected.folding(options: .diacriticInsensitive, locale: locale)
                 let foldedCoreActual = coreActual.folding(options: .diacriticInsensitive, locale: locale)
                 if foldedCoreExpected == foldedCoreActual {
@@ -63,23 +161,89 @@ public enum SpellingChecker {
         return .incorrect(expected: expected)
     }
 
+    private static func comparableChar(_ ch: Character) -> String {
+        if ch.isWhitespace { return " " }
+        switch ch {
+        case "’", "‘", "ʼ", "`": return "'"
+        case "–", "—": return "-"
+        default: return String(ch).lowercased()
+        }
+    }
+
+    private static func isOptionalPunctuation(_ ch: Character) -> Bool {
+        ch.unicodeScalars.allSatisfy { optionalPunctuationSet.contains($0) }
+    }
+
     public static func characterDiff(expected: String, actual: String) -> [(Character, Bool)] {
-        let normActualChars = Array(normalize(actual))
-        let cleanExpected = expected
+        let expChars = Array(
+            expected
+                .precomposedStringWithCanonicalMapping
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        let rawAct = actual
             .precomposedStringWithCanonicalMapping
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        var result: [(Character, Bool)] = []
+        let collapsedAct = rawAct
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let actChars = Array(collapsedAct)
 
-        for (index, ch) in cleanExpected.enumerated() {
-            let normExpectedCh = normalize(String(ch))
-            if index < normActualChars.count {
-                let isMatch = String(normActualChars[index]) == normExpectedCh
-                result.append((ch, isMatch))
+        let m = expChars.count
+        let n = actChars.count
+        guard m > 0 else { return [] }
+
+        let expKeys = expChars.map(comparableChar)
+        let actKeys = actChars.map(comparableChar)
+
+        var dp = Array(repeating: Array(repeating: 0, count: n + 1), count: m + 1)
+        if m > 0 && n > 0 {
+            for i in stride(from: m - 1, through: 0, by: -1) {
+                for j in stride(from: n - 1, through: 0, by: -1) {
+                    if expKeys[i] == actKeys[j] {
+                        dp[i][j] = 1 + dp[i + 1][j + 1]
+                    } else {
+                        dp[i][j] = max(dp[i + 1][j], dp[i][j + 1])
+                    }
+                }
+            }
+        }
+
+        var result: [(Character, Bool)] = []
+        result.reserveCapacity(m)
+        var i = 0
+        var j = 0
+        while i < m {
+            if j < n && expKeys[i] == actKeys[j] {
+                result.append((expChars[i], true))
+                i += 1
+                j += 1
+            } else if j == n || dp[i + 1][j] >= dp[i][j + 1] {
+                let ch = expChars[i]
+                result.append((ch, isOptionalPunctuation(ch)))
+                i += 1
             } else {
-                result.append((ch, false))
+                j += 1
             }
         }
         return result
+    }
+
+    public static func maskableLetterCount(for term: String) -> Int {
+        let trimmed = term
+            .precomposedStringWithCanonicalMapping
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var count = 0
+        for ch in trimmed {
+            if !(ch.isWhitespace || ch.isPunctuation || ch == "'" || ch == "’" || ch == "-") {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    public static func hintStep(for totalLetters: Int) -> Int {
+        max(1, min(3, totalLetters / 6))
     }
 
     public static func maskedHint(for term: String, revealedCount: Int) -> String {
@@ -91,7 +255,7 @@ public enum SpellingChecker {
         var output = ""
         var letterIndex = 0
         for ch in trimmed {
-            if ch.isWhitespace || ch == "'" || ch == "’" || ch == "-" {
+            if ch.isWhitespace || ch.isPunctuation || ch == "'" || ch == "’" || ch == "-" {
                 output.append(ch)
             } else {
                 if letterIndex < revealedCount {

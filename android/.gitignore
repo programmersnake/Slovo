@@ -15,3 +15,6 @@ keystore.properties
 
 # macOS
 .DS_Store
+
+# Personal vocabulary data
+words*.json

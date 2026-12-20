@@ -51,7 +51,7 @@ struct GamesArcadeView: View {
     @FocusState private var spellingFocused: Bool
 
     private var filteredPool: [WordCard] {
-        store.cards.filter { languageFilter.matches($0.language) && (selectedTag == nil || $0.hasTag(selectedTag!)) }
+        store.cards.filter { languageFilter.matches($0.language) && $0.matchesTagFilter(selectedTag) }
     }
 
     var body: some View {
@@ -125,7 +125,11 @@ struct GamesArcadeView: View {
                 label: { $0.title }
             )
 
-            TagFilterMenu(allTags: store.allTags, selectedTag: $selectedTag)
+            TagFilterMenu(
+                tagCounts: store.tagCounts(filter: languageFilter),
+                untaggedCount: store.untaggedCount(filter: languageFilter),
+                selectedTag: $selectedTag
+            )
         }
     }
 
@@ -482,15 +486,18 @@ struct GamesArcadeView: View {
                             }
 
                         if spellingResult == nil {
+                            let totalLetters = SpellingChecker.maskableLetterCount(for: card.term)
                             Button {
-                                spellingRevealedLetters += 1
+                                let step = SpellingChecker.hintStep(for: totalLetters)
+                                spellingRevealedLetters = min(totalLetters, spellingRevealedLetters + step)
                                 spellingFocused = true
                             } label: {
                                 Image(systemName: "lightbulb")
-                                    .foregroundStyle(.orange)
+                                    .foregroundStyle(spellingRevealedLetters < totalLetters ? .orange : .secondary)
                             }
                             .buttonStyle(.plain)
-                            .help("Підказати ще одну літеру")
+                            .disabled(spellingRevealedLetters >= totalLetters)
+                            .help("Підказати наступні літери")
                         }
                     }
                     .padding(.horizontal, 12)
@@ -510,10 +517,18 @@ struct GamesArcadeView: View {
 
                     if let result = spellingResult {
                         spellingFeedbackBanner(result: result, card: card)
-                        Button("Далі (Enter) →") {
-                            advanceSpelling()
+                        HStack(spacing: 10) {
+                            if case .incorrect = result {
+                                Button("Спробувати ще") {
+                                    retryCurrentSpellingCard()
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                            Button("Далі (Enter) →") {
+                                advanceSpelling()
+                            }
+                            .buttonStyle(.borderedProminent)
                         }
-                        .buttonStyle(.borderedProminent)
                     } else {
                         Button("Перевірити (Enter)") {
                             checkSpelling(card: card)
@@ -685,10 +700,19 @@ struct GamesArcadeView: View {
             switch result {
             case .exact:
                 return (.green, "checkmark.circle.fill", "Ідеально!")
+            case .synonym(_, let expected):
+                return (.green, "checkmark.circle.fill", "Зараховано синонім! На цій картці: \(expected)")
             case .nearMatch(let reason, _):
                 return (.orange, "exclamationmark.circle.fill", reason)
             case .incorrect:
                 return (.red, "xmark.circle.fill", "Правильна відповідь:")
+            }
+        }()
+
+        let showDiff: Bool = {
+            switch result {
+            case .exact, .synonym: return false
+            case .nearMatch, .incorrect: return true
             }
         }()
 
@@ -705,7 +729,7 @@ struct GamesArcadeView: View {
                 .buttonStyle(.plain)
             }
 
-            if result != .exact {
+            if showDiff {
                 diffWordView(expected: card.term, actual: spellingTyped)
             }
 
@@ -725,7 +749,8 @@ struct GamesArcadeView: View {
         let pairs = SpellingChecker.characterDiff(expected: expected, actual: actual)
         var attributed = AttributedString()
         for (ch, matched) in pairs {
-            var part = AttributedString(String(ch))
+            let display = (ch == " " && !matched) ? "␣" : String(ch)
+            var part = AttributedString(display)
             part.font = .system(size: 17, weight: .bold)
             part.foregroundColor = matched ? .primary : .red
             if !matched { part.underlineStyle = .single }
@@ -897,19 +922,25 @@ struct GamesArcadeView: View {
     private func checkSpelling(card: WordCard) {
         let trimmed = spellingTyped.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let result = SpellingChecker.check(expected: card.term, actual: trimmed, language: card.language)
+        let synonyms = spellingByAudio ? [] : store.acceptedSynonyms(for: card)
+        let result = SpellingChecker.check(
+            expected: card.term,
+            actual: trimmed,
+            language: card.language,
+            acceptedSynonyms: synonyms
+        )
         spellingResult = result
 
-        let isPass: Bool
-        switch result {
-        case .exact, .nearMatch: isPass = true
-        case .incorrect: isPass = false
-        }
+        let isPass = result.isPass
+        let totalLetters = SpellingChecker.maskableLetterCount(for: card.term)
+        let usedHeavyHint = totalLetters > 1 && spellingRevealedLetters * 2 >= totalLetters
 
         if !spellingAttemptedIDs.contains(card.id) {
             spellingAttemptedIDs.insert(card.id)
-            if isPass {
+            if isPass && !usedHeavyHint {
                 spellingFirstTryCount += 1
+            } else if !spellingMissedCards.contains(where: { $0.id == card.id }) {
+                spellingMissedCards.append(card)
             }
         }
         if !isPass && !spellingMissedCards.contains(where: { $0.id == card.id }) {
@@ -917,6 +948,15 @@ struct GamesArcadeView: View {
         }
 
         speech.speak(card.term, language: card.language)
+    }
+
+    private func retryCurrentSpellingCard() {
+        spellingTyped = ""
+        spellingResult = nil
+        spellingRevealedLetters = 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            spellingFocused = true
+        }
     }
 
     private func advanceSpelling() {

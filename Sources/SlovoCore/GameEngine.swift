@@ -39,26 +39,34 @@ public enum GameEngine {
         let correctAnswer: String
         let candidates: [String]
 
+        let cardTermNorm = SpellingChecker.normalize(card.term)
+        let cardUANorm = SpellingChecker.normalize(card.translationUA)
+        let nonSynonymPool = pool.filter {
+            $0.id != card.id &&
+            SpellingChecker.normalize($0.term) != cardTermNorm &&
+            SpellingChecker.normalize($0.translationUA) != cardUANorm
+        }
+
         if isReverse {
             prompt = card.translationUA
             promptLabel = "🇺🇦 → \(card.language.flag) \(card.language.shortCode)"
             correctAnswer = card.term
-            let sameLang = pool
-                .filter { $0.id != card.id && $0.language == card.language }
+            let sameLang = nonSynonymPool
+                .filter { $0.language == card.language }
                 .map(\.term)
-            let otherLang = pool
-                .filter { $0.id != card.id && $0.language != card.language }
+            let otherLang = nonSynonymPool
+                .filter { $0.language != card.language }
                 .map(\.term)
             candidates = sameLang + otherLang
         } else {
             prompt = card.term
             promptLabel = "\(card.language.flag) \(card.language.shortCode) → 🇺🇦"
             correctAnswer = card.translationUA
-            let sameLang = pool
-                .filter { $0.id != card.id && $0.language == card.language }
+            let sameLang = nonSynonymPool
+                .filter { $0.language == card.language }
                 .map(\.translationUA)
-            let otherLang = pool
-                .filter { $0.id != card.id && $0.language != card.language }
+            let otherLang = nonSynonymPool
+                .filter { $0.language != card.language }
                 .map(\.translationUA)
             candidates = sameLang + otherLang
         }

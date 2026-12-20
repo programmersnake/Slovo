@@ -38,8 +38,7 @@ __pycache__/
 *.pyc
 
 # Personal vocabulary data & backups (never commit user dictionaries)
-**/words.json
-**/words_*.json
+**/words*.json
 **/backups/
 **/inbox.txt
 *.tsv

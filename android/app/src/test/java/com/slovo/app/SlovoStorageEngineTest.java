@@ -151,6 +151,15 @@ public final class SlovoStorageEngineTest {
             SlovoStorageEngine.ImportResult merged = engine.importContent(incomingSameTerm, "words.json");
             List<Object> afterMerge = (List<Object>) merged.mergedPayload.get("cards");
             assertEqual(2, afterMerge.size(), "Importing same normalized term+language with new UUID must not create duplicate");
+
+            String incomingPunctuation = "{"
+                    + "\"cards\":["
+                    + "{\"id\":\"Q1\",\"term\":\"Where is the restroom?\",\"translationUA\":\"Де тут туалет?\",\"language\":\"en\",\"createdAt\":\"2026-12-16T10:00:00Z\",\"updatedAt\":\"2026-12-16T10:00:00Z\"},"
+                    + "{\"id\":\"Q2\",\"term\":\"where is the restroom\",\"translationUA\":\"Де туалет?\",\"language\":\"en\",\"createdAt\":\"2026-12-17T10:00:00Z\",\"updatedAt\":\"2026-12-17T10:00:00Z\"}"
+                    + "]}";
+            SlovoStorageEngine.ImportResult punctMerged = engine.importContent(incomingPunctuation, "words.json");
+            List<Object> afterPunct = (List<Object>) punctMerged.mergedPayload.get("cards");
+            assertEqual(3, afterPunct.size(), "Punctuation differences must deduplicate on Android import");
             System.out.println("✓ Duplicate word deduplication tests passed");
         } finally {
             deleteRecursive(dir);

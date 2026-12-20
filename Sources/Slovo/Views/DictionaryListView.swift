@@ -14,6 +14,7 @@ struct DictionaryListView: View {
     @State private var onlyLeeches: Bool = false
     @State private var editingCard: WordCard? = nil
     @State private var isCreatingNew: Bool = false
+    @State private var isManagingTags: Bool = false
     @State private var statusMessage: String? = nil
 
     private var filteredCards: [WordCard] {
@@ -24,7 +25,7 @@ struct DictionaryListView: View {
         let cleanTagQuery = query.hasPrefix("#") ? String(query.dropFirst()) : query
         return store.cards.filter { card in
             if !languageFilter.matches(card.language) { return false }
-            if let selectedTag, !card.hasTag(selectedTag) { return false }
+            if !card.matchesTagFilter(selectedTag) { return false }
             if onlyLeeches && !card.isLeech { return false }
             if let stageFilter, card.maturityStage != stageFilter { return false }
             if query.isEmpty { return true }
@@ -64,6 +65,14 @@ struct DictionaryListView: View {
         }
         .sheet(isPresented: $isCreatingNew) {
             CardEditorSheet(store: store, speech: speech, existingCard: nil)
+        }
+        .sheet(isPresented: $isManagingTags) {
+            TagManagerSheet(
+                store: store,
+                filteredCardIDs: Set(filteredCards.map(\.id)),
+                filteredCount: filteredCards.count,
+                selectedTag: $selectedTag
+            )
         }
     }
 
@@ -151,7 +160,12 @@ struct DictionaryListView: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
 
-                TagFilterMenu(allTags: store.allTags, selectedTag: $selectedTag)
+                TagFilterMenu(
+                    tagCounts: store.tagCounts(filter: languageFilter),
+                    untaggedCount: store.untaggedCount(filter: languageFilter),
+                    selectedTag: $selectedTag,
+                    onManageTags: { isManagingTags = true }
+                )
 
                 Button {
                     isCreatingNew = true
@@ -434,6 +448,189 @@ struct DictionaryListView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
             if statusMessage == text {
                 statusMessage = nil
+            }
+        }
+    }
+}
+
+private struct TagManagerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var store: WordStore
+    let filteredCardIDs: Set<UUID>
+    let filteredCount: Int
+    @Binding var selectedTag: String?
+
+    @State private var renamingTag: String? = nil
+    @State private var renameInput: String = ""
+    @State private var bulkTagInput: String = ""
+    @State private var feedback: String? = nil
+
+    var body: some View {
+        let counts = store.tagCounts(filter: .all)
+
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Керування тегами")
+                    .font(.title3.bold())
+                Spacer()
+                Button("Готово") {
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+
+            if filteredCount > 0 {
+                HStack(spacing: 8) {
+                    Image(systemName: "tag.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("Додати тег до показаних (\(filteredCount))...", text: $bulkTagInput)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13))
+                        .onSubmit {
+                            applyBulkTag()
+                        }
+                    Button("Додати") {
+                        applyBulkTag()
+                    }
+                    .controlSize(.small)
+                    .disabled(WordCard.normalizeTag(bulkTagInput) == nil)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            if let msg = feedback {
+                Text(msg)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.green)
+            }
+
+            if counts.isEmpty {
+                VStack(spacing: 8) {
+                    Spacer()
+                    Image(systemName: "tag")
+                        .font(.title)
+                        .foregroundStyle(.tertiary)
+                    Text("Ще немає створених тегів")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                ScrollView {
+                    VStack(spacing: 6) {
+                        ForEach(counts, id: \.tag) { item in
+                            tagRow(tag: item.tag, count: item.count)
+                        }
+                    }
+                }
+            }
+
+            Text("Якщо перейменувати тег у назву існуючого — вони автоматично об'єднаються.")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(20)
+        .frame(width: 440, height: 420)
+    }
+
+    private func tagRow(tag: String, count: Int) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("#\(tag)")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("\(count)")
+                    .font(.caption2.monospacedDigit())
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.primary.opacity(0.07), in: Capsule())
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                Button {
+                    if renamingTag == tag {
+                        renamingTag = nil
+                    } else {
+                        renamingTag = tag
+                        renameInput = tag
+                    }
+                } label: {
+                    Text(renamingTag == tag ? "Скасувати" : "Перейменувати")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+
+                Button(role: .destructive) {
+                    let removed = store.removeTag(tag)
+                    if selectedTag == tag {
+                        selectedTag = nil
+                    }
+                    if removed > 0 {
+                        showFeedback("Видалено #\(tag) з \(removed) слів")
+                    }
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.caption)
+                        .foregroundStyle(.red.opacity(0.8))
+                }
+                .buttonStyle(.borderless)
+                .help("Видалити тег з усіх карток")
+            }
+
+            if renamingTag == tag {
+                HStack(spacing: 8) {
+                    TextField("Нова назва тегу...", text: $renameInput)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12))
+                        .onSubmit {
+                            commitRename(from: tag)
+                        }
+                    Button("Зберегти") {
+                        commitRename(from: tag)
+                    }
+                    .controlSize(.small)
+                    .disabled(WordCard.normalizeTag(renameInput) == nil || WordCard.normalizeTag(renameInput) == tag)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func commitRename(from oldTag: String) {
+        guard let target = WordCard.normalizeTag(renameInput), target != oldTag else { return }
+        let updated = store.renameTag(from: oldTag, to: target)
+        if selectedTag == oldTag {
+            selectedTag = target
+        }
+        renamingTag = nil
+        renameInput = ""
+        if updated > 0 {
+            showFeedback("#\(oldTag) → #\(target) (\(updated) слів)")
+        }
+    }
+
+    private func applyBulkTag() {
+        guard let target = WordCard.normalizeTag(bulkTagInput) else { return }
+        let added = store.addTag(target, toCardIDs: filteredCardIDs)
+        bulkTagInput = ""
+        if added > 0 {
+            showFeedback("Додано #\(target) до \(added) слів")
+        } else {
+            showFeedback("Усі показані слова вже мають #\(target)")
+        }
+    }
+
+    private func showFeedback(_ text: String) {
+        feedback = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            if feedback == text {
+                feedback = nil
             }
         }
     }

@@ -334,22 +334,113 @@ public final class WordStore: ObservableObject {
         String(data: exportSyncPayloadData(), encoding: .utf8)
     }
 
+    private static func termKey(term: String, language: StudyLanguage) -> String {
+        let norm = SpellingChecker.normalize(term)
+        return norm.isEmpty ? "" : "\(language.rawValue)::\(norm)"
+    }
+
+    private static func deduplicateCards(_ list: [WordCard]) -> [WordCard] {
+        var byKey: [String: WordCard] = [:]
+        var unkeyed: [WordCard] = []
+        for card in list {
+            let key = termKey(term: card.term, language: card.language)
+            if key.isEmpty {
+                unkeyed.append(card)
+                continue
+            }
+            if let existing = byKey[key] {
+                if card.reviewCount > existing.reviewCount ||
+                    (card.reviewCount == existing.reviewCount && card.updatedAt > existing.updatedAt) {
+                    byKey[key] = card
+                }
+            } else {
+                byKey[key] = card
+            }
+        }
+        return (Array(byKey.values) + unkeyed).sorted { $0.createdAt > $1.createdAt }
+    }
+
     @discardableResult
     public func mergeSyncPayload(_ incoming: SyncPayload, persistAfter: Bool = true) -> SyncPayload {
         deletedCardIDs.formUnion(incoming.deletedCardIDs)
 
         var byID: [UUID: WordCard] = [:]
+        var termKeyToID: [String: UUID] = [:]
         for card in cards where !deletedCardIDs.contains(card.id) {
+            let key = Self.termKey(term: card.term, language: card.language)
+            if !key.isEmpty, let existingID = termKeyToID[key], let existing = byID[existingID] {
+                if card.reviewCount > existing.reviewCount ||
+                    (card.reviewCount == existing.reviewCount && card.updatedAt > existing.updatedAt) {
+                    byID[existingID] = WordCard(
+                        id: existingID,
+                        term: card.term,
+                        translationUA: card.translationUA,
+                        englishHint: card.englishHint,
+                        example: card.example,
+                        alternatives: card.alternatives,
+                        tags: card.tags,
+                        language: card.language,
+                        repetition: card.repetition,
+                        intervalDays: card.intervalDays,
+                        easeFactor: card.easeFactor,
+                        dueDate: card.dueDate,
+                        lastReviewedAt: card.lastReviewedAt,
+                        reviewCount: card.reviewCount,
+                        lapseCount: card.lapseCount,
+                        createdAt: card.createdAt,
+                        updatedAt: card.updatedAt
+                    )
+                }
+                continue
+            }
             byID[card.id] = card
+            if !key.isEmpty {
+                termKeyToID[key] = card.id
+            }
         }
 
         for remote in incoming.cards where !deletedCardIDs.contains(remote.id) {
-            if let local = byID[remote.id] {
+            let key = Self.termKey(term: remote.term, language: remote.language)
+            let targetID: UUID
+            if byID[remote.id] != nil {
+                targetID = remote.id
+            } else if !key.isEmpty, let matchedID = termKeyToID[key] {
+                targetID = matchedID
+            } else {
+                targetID = remote.id
+            }
+
+            if let local = byID[targetID] {
                 if remote.updatedAt > local.updatedAt {
-                    byID[remote.id] = remote
+                    let mergedCard = WordCard(
+                        id: targetID,
+                        term: remote.term,
+                        translationUA: remote.translationUA,
+                        englishHint: remote.englishHint,
+                        example: remote.example,
+                        alternatives: remote.alternatives,
+                        tags: remote.tags,
+                        language: remote.language,
+                        repetition: remote.repetition,
+                        intervalDays: remote.intervalDays,
+                        easeFactor: remote.easeFactor,
+                        dueDate: remote.dueDate,
+                        lastReviewedAt: remote.lastReviewedAt,
+                        reviewCount: remote.reviewCount,
+                        lapseCount: remote.lapseCount,
+                        createdAt: remote.createdAt,
+                        updatedAt: remote.updatedAt
+                    )
+                    byID[targetID] = mergedCard
+                    if !key.isEmpty {
+                        termKeyToID[key] = targetID
+                    }
                 }
             } else {
-                byID[remote.id] = remote
+                byID[targetID] = remote
+                if !key.isEmpty {
+                    termKeyToID[key] = targetID
+                }
             }
         }
 
@@ -375,6 +466,102 @@ public final class WordStore: ObservableObject {
     }
 
     // MARK: - CRUD
+
+    public func tagCounts(filter: LanguageFilter = .all) -> [(tag: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        for card in cards where filter.matches(card.language) {
+            for tag in card.tags {
+                counts[tag, default: 0] += 1
+            }
+        }
+        return counts.map { (tag: $0.key, count: $0.value) }.sorted { lhs, rhs in
+            if lhs.count != rhs.count { return lhs.count > rhs.count }
+            let lCefr = WordCard.cefrTags.firstIndex(of: lhs.tag)
+            let rCefr = WordCard.cefrTags.firstIndex(of: rhs.tag)
+            switch (lCefr, rCefr) {
+            case let (l?, r?): return l < r
+            case (_?, nil): return false
+            case (nil, _?): return true
+            case (nil, nil): return lhs.tag < rhs.tag
+            }
+        }
+    }
+
+    public func untaggedCount(filter: LanguageFilter = .all) -> Int {
+        cards.reduce(into: 0) { count, card in
+            if filter.matches(card.language) && card.tags.isEmpty {
+                count += 1
+            }
+        }
+    }
+
+    public var allTagsByFrequency: [String] {
+        tagCounts(filter: .all).map(\.tag)
+    }
+
+    @discardableResult
+    public func renameTag(from oldRaw: String, to newRaw: String) -> Int {
+        guard let oldTag = WordCard.normalizeTag(oldRaw),
+              let newTag = WordCard.normalizeTag(newRaw),
+              oldTag != newTag else {
+            return 0
+        }
+        let now = Date()
+        var changed = 0
+        for idx in cards.indices where cards[idx].tags.contains(oldTag) {
+            cards[idx].tags = WordCard.normalizeTags(cards[idx].tags.map { $0 == oldTag ? newTag : $0 })
+            cards[idx].updatedAt = now
+            changed += 1
+        }
+        if changed > 0 {
+            saveDatabase()
+        }
+        return changed
+    }
+
+    @discardableResult
+    public func removeTag(_ rawTag: String) -> Int {
+        guard let target = WordCard.normalizeTag(rawTag) else { return 0 }
+        let now = Date()
+        var changed = 0
+        for idx in cards.indices where cards[idx].tags.contains(target) {
+            cards[idx].tags.removeAll { $0 == target }
+            cards[idx].updatedAt = now
+            changed += 1
+        }
+        if changed > 0 {
+            saveDatabase()
+        }
+        return changed
+    }
+
+    @discardableResult
+    public func addTag(_ rawTag: String, toCardIDs ids: Set<UUID>) -> Int {
+        guard let target = WordCard.normalizeTag(rawTag), !ids.isEmpty else { return 0 }
+        let now = Date()
+        var changed = 0
+        for idx in cards.indices where ids.contains(cards[idx].id) && !cards[idx].tags.contains(target) {
+            cards[idx].tags = WordCard.normalizeTags(cards[idx].tags + [target])
+            cards[idx].updatedAt = now
+            changed += 1
+        }
+        if changed > 0 {
+            saveDatabase()
+        }
+        return changed
+    }
+
+    public func acceptedSynonyms(for card: WordCard) -> [String] {
+        let targetUA = SpellingChecker.normalize(card.translationUA)
+        guard !targetUA.isEmpty else { return [] }
+        return cards
+            .filter {
+                $0.id != card.id &&
+                $0.language == card.language &&
+                SpellingChecker.normalize($0.translationUA) == targetUA
+            }
+            .map(\.term)
+    }
 
     public var allTags: [String] {
         var unique = Set<String>()
@@ -506,18 +693,21 @@ public final class WordStore: ObservableObject {
 
     @discardableResult
     public func importCards(_ incoming: [WordCard]) -> Int {
-        var addedCount = 0
-        for item in incoming.reversed() {
-            if findExisting(term: item.term, language: item.language) == nil {
+        var toInsert: [WordCard] = []
+        var seenKeys = Set<String>()
+        for item in incoming {
+            let key = Self.termKey(term: item.term, language: item.language)
+            if findExisting(term: item.term, language: item.language) == nil &&
+                (key.isEmpty || seenKeys.insert(key).inserted) {
                 deletedCardIDs.remove(item.id)
-                cards.insert(item, at: 0)
-                addedCount += 1
+                toInsert.append(item)
             }
         }
-        if addedCount > 0 {
+        if !toInsert.isEmpty {
+            cards.insert(contentsOf: toInsert, at: 0)
             saveDatabase()
         }
-        return addedCount
+        return toInsert.count
     }
 
     public func addSampleCards() {
@@ -546,7 +736,7 @@ public final class WordStore: ObservableObject {
 
     public func dueCards(filter: LanguageFilter = .all, tag: String? = nil, now: Date = Date()) -> [WordCard] {
         cards
-            .filter { filter.matches($0.language) && (tag == nil || $0.hasTag(tag!)) && $0.isDue(at: now) }
+            .filter { filter.matches($0.language) && $0.matchesTagFilter(tag) && $0.isDue(at: now) }
             .sorted { lhs, rhs in
                 if lhs.dueDate != rhs.dueDate {
                     return lhs.dueDate < rhs.dueDate
@@ -556,7 +746,7 @@ public final class WordStore: ObservableObject {
     }
 
     public func cramCards(filter: LanguageFilter = .all, tag: String? = nil, limit: Int = 10) -> [WordCard] {
-        let filtered = cards.filter { filter.matches($0.language) && (tag == nil || $0.hasTag(tag!)) }
+        let filtered = cards.filter { filter.matches($0.language) && $0.matchesTagFilter(tag) }
         let sorted = filtered.sorted { lhs, rhs in
             let lDate = lhs.lastReviewedAt ?? .distantPast
             let rDate = rhs.lastReviewedAt ?? .distantPast
@@ -570,7 +760,7 @@ public final class WordStore: ObservableObject {
 
     public func dueCount(filter: LanguageFilter = .all, tag: String? = nil, now: Date = Date()) -> Int {
         cards.reduce(into: 0) { count, card in
-            if filter.matches(card.language) && (tag == nil || card.hasTag(tag!)) && card.isDue(at: now) {
+            if filter.matches(card.language) && card.matchesTagFilter(tag) && card.isDue(at: now) {
                 count += 1
             }
         }
@@ -684,7 +874,7 @@ public final class WordStore: ObservableObject {
 
         if let payload = result.payload {
             self.deletedCardIDs = Set(payload.deletedCardIDs)
-            self.cards = payload.cards.filter { !deletedCardIDs.contains($0.id) }
+            self.cards = Self.deduplicateCards(payload.cards.filter { !deletedCardIDs.contains($0.id) })
             self.reviewLogs = payload.reviewLogs
             if let embedded = payload.settings {
                 self.settings = embedded

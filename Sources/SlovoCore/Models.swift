@@ -117,6 +117,80 @@ public enum StudyLanguage: String, Codable, CaseIterable, Identifiable, Sendable
         case .english: return false
         }
     }
+
+    public var termPlaceholder: String {
+        switch self {
+        case .french: return "Слово або фраза (напр. l'écureuil)..."
+        case .english: return "Слово або фраза (напр. take care)..."
+        }
+    }
+
+    private static let englishContractions: [String: String] = [
+        "cannot": "can not",
+        "can't": "can not",
+        "won't": "will not",
+        "i'm": "i am",
+        "you're": "you are",
+        "we're": "we are",
+        "they're": "they are",
+        "he's": "he is",
+        "she's": "she is",
+        "it's": "it is",
+        "that's": "that is",
+        "there's": "there is",
+        "here's": "here is",
+        "what's": "what is",
+        "who's": "who is",
+        "where's": "where is",
+        "how's": "how is",
+        "let's": "let us",
+        "i'll": "i will",
+        "you'll": "you will",
+        "he'll": "he will",
+        "she'll": "she will",
+        "it'll": "it will",
+        "we'll": "we will",
+        "they'll": "they will",
+        "i've": "i have",
+        "you've": "you have",
+        "we've": "we have",
+        "they've": "they have",
+        "i'd": "i would",
+        "you'd": "you would",
+        "he'd": "he would",
+        "she'd": "she would",
+        "we'd": "we would",
+        "they'd": "they would",
+        "don't": "do not",
+        "doesn't": "does not",
+        "didn't": "did not",
+        "couldn't": "could not",
+        "wouldn't": "would not",
+        "shouldn't": "should not",
+        "isn't": "is not",
+        "aren't": "are not",
+        "wasn't": "was not",
+        "weren't": "were not",
+        "haven't": "have not",
+        "hasn't": "has not",
+        "hadn't": "had not",
+        "mustn't": "must not"
+    ]
+
+    public func expandContractions(_ normalized: String) -> String {
+        switch self {
+        case .french:
+            return normalized
+        case .english:
+            return normalized
+                .split(separator: " ")
+                .map { token -> String in
+                    let word = String(token)
+                    return Self.englishContractions[word] ?? word
+                }
+                .joined(separator: " ")
+        }
+    }
 }
 
 public enum LanguageFilter: Hashable, CaseIterable, Identifiable, Sendable {
@@ -347,9 +421,10 @@ public enum MaturityStage: String, Codable, CaseIterable, Identifiable, Sendable
 public struct WordCard: Identifiable, Codable, Equatable, Sendable {
     public static let cefrTags: [String] = ["A1", "A2", "B1", "B2", "C1", "C2"]
     public static let suggestedCategoryTags: [String] = [
-        "food", "animals", "colors", "travel", "home", "work", "verbs", "phrases"
+        "basics", "phrases", "travel", "food", "shopping", "work", "daily", "feelings", "help", "verbs"
     ]
-    public static let suggestedTags: [String] = ["A1", "A2", "B1", "B2"] + suggestedCategoryTags
+    public static let suggestedTags: [String] = suggestedCategoryTags + ["A1", "A2", "B1", "B2"]
+    public static let untaggedFilterValue: String = "__untagged__"
 
     public let id: UUID
     public var term: String
@@ -407,6 +482,12 @@ public struct WordCard: Identifiable, Codable, Equatable, Sendable {
     public func hasTag(_ tag: String) -> Bool {
         guard let target = Self.normalizeTag(tag) else { return false }
         return tags.contains(target)
+    }
+
+    public func matchesTagFilter(_ tagFilter: String?) -> Bool {
+        guard let tagFilter, !tagFilter.isEmpty else { return true }
+        if tagFilter == Self.untaggedFilterValue { return tags.isEmpty }
+        return hasTag(tagFilter)
     }
 
     public init(

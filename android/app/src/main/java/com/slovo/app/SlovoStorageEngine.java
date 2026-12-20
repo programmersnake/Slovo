@@ -569,11 +569,27 @@ public final class SlovoStorageEngine {
         return "fr";
     }
 
-    private static String duplicateKey(String term, String lang) {
-        String norm = toNFC(term).replace('’', '\'').replace('‘', '\'').replace('ʼ', '\'')
+    private static String normalizeComparableTerm(String term) {
+        String cleaned = toNFC(term)
+                .replace('’', '\'')
+                .replace('‘', '\'')
+                .replace('ʼ', '\'')
+                .replace('`', '\'')
+                .trim()
                 .replaceAll("\\s*\\([^)]*\\)\\s*$", "")
-                .trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
-        return lang + "::" + norm;
+                .replaceAll("[.,!?;:\"“”„«»…¡¿()\\[\\]\\-–—]", " ");
+        List<String> tokens = new ArrayList<>();
+        for (String part : cleaned.split("\\s+")) {
+            String t = part.replaceAll("^'+|'+$", "");
+            if (!t.isEmpty()) {
+                tokens.add(t);
+            }
+        }
+        return String.join(" ", tokens).toLowerCase(Locale.ROOT);
+    }
+
+    private static String duplicateKey(String term, String lang) {
+        return lang + "::" + normalizeComparableTerm(term);
     }
 
     private static String sanitizeTsvField(String value) {

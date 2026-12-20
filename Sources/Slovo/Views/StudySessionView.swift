@@ -89,7 +89,11 @@ struct StudySessionView: View {
                 verticalPadding: 5
             )
 
-            TagFilterMenu(allTags: store.allTags, selectedTag: $selectedTag)
+            TagFilterMenu(
+                tagCounts: store.tagCounts(filter: languageFilter),
+                untaggedCount: store.untaggedCount(filter: languageFilter),
+                selectedTag: $selectedTag
+            )
 
             Button {
                 store.settings.autoSpeakOnReveal.toggle()

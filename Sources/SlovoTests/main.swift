@@ -849,6 +849,96 @@ func runAllTests() async {
           if (JSON.parse(window.__exportPayloadJSON()).cards.length !== 1) {
             errors.push("Android saveNewCard must not add duplicate word");
           }
+          // Verify contractions, punctuation, synonyms, untagged filter & Tag Manager on mobile UI
+          window.__onAndroidImportComplete({
+            ok: true,
+            changed: 3,
+            payload: {
+              cards: [
+                { id: "M1", term: "Hello", translationUA: "привіт", language: "en", tags: ["basics"], createdAt: "2026-12-20T10:00:00Z", updatedAt: "2026-12-20T10:00:00Z" },
+                { id: "M2", term: "Hi", translationUA: "привіт", language: "en", tags: ["basics"], createdAt: "2026-12-20T10:01:00Z", updatedAt: "2026-12-20T10:01:00Z" },
+                { id: "M3", term: "Where is the restroom?", translationUA: "Де тут туалет?", language: "en", tags: [], createdAt: "2026-12-20T10:02:00Z", updatedAt: "2026-12-20T10:02:00Z" },
+                { id: "M4", term: "It is not working", translationUA: "Це не працює", language: "en", tags: ["help"], createdAt: "2026-12-20T10:03:00Z", updatedAt: "2026-12-20T10:03:00Z" }
+              ],
+              deletedCardIDs: [],
+              reviewLogs: []
+            }
+          });
+          window.switchTab("dict");
+          window.setTagFilter("__untagged__");
+          var untaggedHTML = document.getElementById("app").innerHTML;
+          if (!untaggedHTML.includes("Where is the restroom?") || untaggedHTML.includes("Hello")) {
+            errors.push("Mobile __untagged__ filter failed");
+          }
+          window.openTagManager();
+          window.onBulkTagInput("trip");
+          window.applyBulkTagToFiltered();
+          window.setTagFilter("trip");
+          if (!document.getElementById("app").innerHTML.includes("Where is the restroom?")) {
+            errors.push("applyBulkTagToFiltered did not tag untagged card");
+          }
+          if (!window.__closeModalIfOpen()) {
+            errors.push("__closeModalIfOpen must close Tag Manager");
+          }
+          window.setTagFilter("");
+          window.openTagManager();
+          window.startRenameTagIdx(0);
+          window.onRenameTagInput("greetings");
+          window.saveRenameTagIdx(0);
+          var afterRename = JSON.parse(window.__exportPayloadJSON()).cards;
+          if (!afterRename.some(function(c) { return c.tags.includes("greetings"); })) {
+            errors.push("saveRenameTagIdx failed to rename tag");
+          }
+          window.closeTagManager();
+          window.setLangFilter("all");
+          window.setTagFilter("");
+          window.switchTab("games");
+          window.selectGame("spelling");
+          // Test smart EN default after English-only import when draft is clean (settings: null)
+          window.onAddTermInput("");
+          window.__onAndroidImportComplete({
+            ok: true,
+            changed: 1,
+            payload: {
+              cards: [
+                { id: "SP1", term: "Do not worry about it", translationUA: "Не хвилюйся через це", language: "en", tags: ["feelings"], createdAt: "2026-12-20T10:00:00Z", updatedAt: "2026-12-20T10:00:00Z" }
+              ],
+              deletedCardIDs: [],
+              reviewLogs: []
+            }
+          });
+          window.switchTab("add");
+          var addHTML = document.getElementById("app").innerHTML;
+          if (!addHTML.includes("take care")) {
+            errors.push("Add tab placeholder must switch to EN example when deck is mostly English");
+          }
+          // Test LCS diff, stable round counter (1 / N), and retryCurrentSpelling on mobile
+          window.switchTab("games");
+          window.selectGame("spelling");
+          var spInputEl = document.getElementById("spellInput");
+          spInputEl.value = "DONOT WORRY ABOUT IT";
+          window.onSpellInput(spInputEl.value);
+          window.checkSpellAnswer();
+          var spHTML = document.getElementById("app").innerHTML;
+          if (!spHTML.includes("1 / 1") || spHTML.includes("1 / 2")) {
+            errors.push("Spelling counter must stay 1 / 1 after missing question 1");
+          }
+          if (!spHTML.includes("Правильна відповідь:")) {
+            errors.push("Spelling error banner must show 'Правильна відповідь:'");
+          }
+          if (!spHTML.includes("␣")) {
+            errors.push("Missing space must render visible '␣' marker");
+          }
+          if (!spHTML.includes('<span class="diff-ch diff-ok">w</span>')) {
+            errors.push("LCS diff must keep 'worry' green after missed space in DONOT");
+          }
+          if (!spHTML.includes("retryCurrentSpelling()")) {
+            errors.push("Incorrect spelling feedback must include retry button");
+          }
+          window.retryCurrentSpelling();
+          if (document.getElementById("app").innerHTML.includes("Правильна відповідь:")) {
+            errors.push("retryCurrentSpelling must unlock input and clear previous result");
+          }
           return JSON.stringify(errors);
         })();
         """#
@@ -856,6 +946,79 @@ func runAllTests() async {
         assertTrue(aError == nil, "Android bridge audit execution failed: \(aError ?? "")")
         assertEqual(aAuditOut, "[]", "Android bridge audit failed: \(aAuditOut)")
         print("✓ Android shared UI sync & SlovoAndroid bridge tests passed (JavaScriptCore)")
+    }
+
+    // 10. Punctuation, English contractions, auto-synonyms, cross-UUID JSON merge & Tag Management tests
+    do {
+        assertEqual(SpellingChecker.check(expected: "Where is the restroom?", actual: "where is the restroom", language: .english), .exact, "Sentence punctuation must be ignored")
+        assertEqual(SpellingChecker.check(expected: "What time is check-in?", actual: "what time is check in", language: .english), .exact, "Hyphen and question mark must be ignored")
+        assertEqual(SpellingChecker.check(expected: "I am just looking thanks", actual: "I'm just looking, thanks.", language: .english), .exact, "I am <-> I'm + punctuation must match")
+        assertEqual(SpellingChecker.check(expected: "It is not working", actual: "It isn't working", language: .english), .exact, "is not <-> isn't must match")
+        assertEqual(SpellingChecker.check(expected: "I would like to order", actual: "I'd like to order!", language: .english), .exact, "I would <-> I'd must match")
+        assertEqual(SpellingChecker.check(expected: "Let's meet at", actual: "let us meet at", language: .english), .exact, "Let's <-> let us must match")
+        assertEqual(SpellingChecker.check(expected: "can't", actual: "cannot", language: .english), .exact, "can't <-> cannot must match")
+        assertEqual(SpellingChecker.check(expected: "j'ai", actual: "je ai", language: .french), .incorrect(expected: "j'ai"), "French elision j'ai must stay strict")
+        assertEqual(SpellingChecker.check(expected: "Hello / Hi / Hey", actual: "hi", language: .english), .exact, "Slash variants must match any single variant")
+        assertEqual(SpellingChecker.check(expected: "Hello", actual: "Hi!", language: .english, acceptedSynonyms: ["Hi", "Hey"]), .synonym(matched: "Hi", expected: "Hello"), "Cross-card synonym must pass")
+        assertEqual(SpellingChecker.maskedHint(for: "Hi, ok?", revealedCount: 1), "H_, __?", "maskedHint must keep punctuation visible")
+
+        // LCS characterDiff: missing single space in "DONOT WORRY ABOUT IT" must highlight ONLY the missed space
+        let lcsSpaceDiff = SpellingChecker.characterDiff(expected: "Do not worry about it", actual: "DONOT WORRY ABOUT IT")
+        let mismatchedPositions = lcsSpaceDiff.enumerated().filter { !$0.element.1 }.map { ($0.offset, $0.element.0) }
+        assertEqual(mismatchedPositions.count, 1, "Only the single missing space should be marked wrong, got \(mismatchedPositions)")
+        assertEqual(mismatchedPositions[0].0, 2, "Missed space index must be 2")
+        assertEqual(mismatchedPositions[0].1, " ", "Mismatched char must be space")
+
+        // LCS characterDiff: omitted optional '?' must stay matched while wrong 'e' is flagged
+        let lcsPunctDiff = SpellingChecker.characterDiff(expected: "Could you help me?", actual: "Could you halp me")
+        let punctMismatched = lcsPunctDiff.filter { !$0.1 }.map(\.0)
+        assertEqual(punctMismatched, ["e"], "Only misspelled 'e' should be marked wrong; omitted '?' is optional")
+
+        // Choice game must never show synonym ("Hi") as a distractor for "Hello"
+        let cHello = WordCard(term: "Hello", translationUA: "привіт", language: .english)
+        let cHi = WordCard(term: "Hi", translationUA: "привіт", language: .english)
+        let cBye = WordCard(term: "Bye", translationUA: "бувай", language: .english)
+        let cThanks = WordCard(term: "Thanks", translationUA: "дякую", language: .english)
+        let cPlease = WordCard(term: "Please", translationUA: "будь ласка", language: .english)
+        if let q = GameEngine.makeChoiceQuestion(for: cHello, pool: [cHello, cHi, cBye, cThanks, cPlease], direction: .reverse) {
+            assertTrue(!q.options.contains("Hi"), "Reverse choice must not include synonym Hi alongside Hello")
+        } else {
+            assertTrue(false, "Expected valid choice question with 3 non-synonym distractors")
+        }
+
+        // Cross-UUID JSON merge & Tag management
+        let mgDir = FileManager.default.temporaryDirectory.appendingPathComponent("SlovoTests-TagMgr-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: mgDir) }
+        let mgStore = WordStore(directoryURL: mgDir)
+        let cardA = mgStore.addCard(term: "Hello", translationUA: "привіт", tags: ["basics", "phrases"], language: .english)
+        let cardB = mgStore.addCard(term: "Hi", translationUA: "привіт", tags: ["basics"], language: .english)
+        let cardC = mgStore.addCard(term: "How do you spell that?", translationUA: "Як це пишеться?", tags: [], language: .english)
+
+        assertEqual(mgStore.acceptedSynonyms(for: cardA), ["Hi"], "acceptedSynonyms should find matching UA card")
+        assertEqual(mgStore.untaggedCount(), 1)
+        assertEqual(mgStore.dueCards(tag: WordCard.untaggedFilterValue).map(\.id), [cardC.id])
+
+        // Import same term with punctuation and different UUID -> must merge into cardA, not duplicate
+        let incomingPayload = SyncPayload(
+            cards: [WordCard(id: UUID(), term: "Hello?", translationUA: "привіт!", tags: ["basics", "phrases"], language: .english, updatedAt: Date().addingTimeInterval(60))],
+            deletedCardIDs: [],
+            reviewLogs: []
+        )
+        let encData = try! SlovoJSON.makeEncoder().encode(incomingPayload)
+        _ = try! mgStore.importPortableJSON(encData)
+        assertEqual(mgStore.cards.count, 3, "Cross-UUID import with same normalized term must not duplicate")
+
+        // Rename & merge tags
+        assertEqual(mgStore.renameTag(from: "phrases", to: "basics"), 1, "Rename into existing tag must merge")
+        assertEqual(mgStore.tagCounts().first?.tag, "basics")
+        assertEqual(mgStore.tagCounts().first?.count, 2)
+        assertEqual(mgStore.addTag("clarification", toCardIDs: Set([cardC.id])), 1)
+        assertEqual(mgStore.untaggedCount(), 0)
+        assertEqual(mgStore.removeTag("basics"), 2)
+        assertTrue(!mgStore.allTags.contains("basics"), "Removed tag must disappear")
+        assertEqual(mgStore.cards.first(where: { $0.id == cardB.id })?.tags, [])
+
+        print("✓ Punctuation, contractions, synonyms, cross-UUID merge & Tag Manager tests passed")
     }
 
     print("ALL TESTS PASSED")

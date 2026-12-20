@@ -136,25 +136,46 @@ struct TagPickerBar: View {
 }
 
 struct TagFilterMenu: View {
-    let allTags: [String]
+    let tagCounts: [(tag: String, count: Int)]
+    let untaggedCount: Int
     @Binding var selectedTag: String?
+    var onManageTags: (() -> Void)? = nil
+
+    private var menuLabel: String {
+        guard let selectedTag else { return "Тег" }
+        if selectedTag == WordCard.untaggedFilterValue { return "Без тегів" }
+        return "#\(selectedTag)"
+    }
 
     var body: some View {
-        if !allTags.isEmpty || selectedTag != nil {
+        if !tagCounts.isEmpty || selectedTag != nil || onManageTags != nil {
             Menu {
                 Button("Усі теги") {
                     selectedTag = nil
                 }
-                if !allTags.isEmpty {
+                if (untaggedCount > 0 && !tagCounts.isEmpty) || selectedTag == WordCard.untaggedFilterValue {
+                    Button("Без тегів (\(untaggedCount))") {
+                        selectedTag = WordCard.untaggedFilterValue
+                    }
+                }
+                if !tagCounts.isEmpty {
                     Divider()
-                    ForEach(allTags, id: \.self) { tag in
-                        Button("#\(tag)") {
-                            selectedTag = tag
+                    ForEach(tagCounts, id: \.tag) { item in
+                        Button("#\(item.tag) (\(item.count))") {
+                            selectedTag = item.tag
                         }
                     }
                 }
+                if let onManageTags, (!tagCounts.isEmpty || untaggedCount > 0) {
+                    Divider()
+                    Button {
+                        onManageTags()
+                    } label: {
+                        Label("Керування тегами…", systemImage: "slider.horizontal.3")
+                    }
+                }
             } label: {
-                Label(selectedTag.map { "#\($0)" } ?? "Тег", systemImage: "tag")
+                Label(menuLabel, systemImage: "tag")
                     .font(.caption)
             }
             .menuStyle(.borderlessButton)
