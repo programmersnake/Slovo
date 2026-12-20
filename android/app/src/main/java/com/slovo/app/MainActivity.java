@@ -335,7 +335,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                 }
                 Locale locale = Locale.forLanguageTag(localeTag == null ? "fr-FR" : localeTag);
                 tts.setLanguage(locale);
-                tts.setSpeechRate(slow ? 0.68f : 0.92f);
+                tts.setSpeechRate(slow ? 0.32f : 0.92f);
                 tts.speak(text.trim(), TextToSpeech.QUEUE_FLUSH, null, "slovo_" + System.currentTimeMillis());
             });
         }

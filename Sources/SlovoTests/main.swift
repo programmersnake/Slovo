@@ -733,7 +733,7 @@ func runAllTests() async {
           window.onSpellInput(nfdSpell);
           window.checkSpellAnswer();
           var resultHTML = document.getElementById("app").innerHTML;
-          if (!resultHTML.includes("Точний збіг") && !resultHTML.includes("Спробуй ще раз")) {
+          if (!resultHTML.includes("Точний збіг") && !resultHTML.includes("Правильна відповідь:")) {
             errors.push("Spelling check did not render feedback banner after onSpellInput + checkSpellAnswer");
           }
           // Verify duplicate word blocking in Add tab

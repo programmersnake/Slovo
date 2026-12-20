@@ -19,7 +19,7 @@ public final class SpeechService: ObservableObject {
 
         let utterance = AVSpeechUtterance(string: cleaned)
         utterance.voice = bestVoice(for: language)
-        utterance.rate = slow ? 0.34 : 0.47
+        utterance.rate = slow ? 0.12 : 0.47
         utterance.pitchMultiplier = 1.0
         synthesizer.speak(utterance)
     }

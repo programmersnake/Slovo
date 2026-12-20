@@ -1170,7 +1170,7 @@
       u.lang = cfg.ttsLocale;
       const voice = pickBestVoice(lang);
       if (voice) u.voice = voice;
-      u.rate = slow ? 0.68 : 0.92;
+      u.rate = slow ? 0.33 : 0.92;
       window.speechSynthesis.speak(u);
     } catch (e) {}
   }
