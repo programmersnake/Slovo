@@ -4,7 +4,11 @@ import Foundation
 public final class WordStore: ObservableObject {
     @Published public private(set) var cards: [WordCard] = []
     @Published public private(set) var reviewLogs: [ReviewLogEntry] = []
-    @Published public private(set) var deletedCardIDs: Set<UUID> = []
+    @Published public private(set) var dailyReviewCounts: [String: Int] = [:]
+    @Published public private(set) var deletedCards: [UUID: Date] = [:]
+    public var deletedCardIDs: Set<UUID> {
+        Set(deletedCards.keys)
+    }
     @Published public private(set) var directoryURL: URL
     @Published public var settings: AppSettings {
         didSet {
@@ -29,6 +33,9 @@ public final class WordStore: ObservableObject {
     ] + legacySidecarFilenames
 
     public static let maxDailyBackups: Int = 5
+    public static let tombstoneRetentionDays: Int = 90
+    public static let maxTombstones: Int = 500
+    public static let detailedReviewLogRetentionDays: Int = 14
     private static let backupsFolderName = "backups"
     private static let backupFilenameRegex = #"^words_\d{4}-\d{2}-\d{2}\.json$"#
 
@@ -129,8 +136,9 @@ public final class WordStore: ObservableObject {
         if let targetPayload = targetResult.payload {
             let dataOnlyPayload = SyncPayload(
                 cards: targetPayload.cards,
-                deletedCardIDs: targetPayload.deletedCardIDs,
+                deletedCards: targetPayload.deletedCards,
                 reviewLogs: targetPayload.reviewLogs,
+                dailyReviewCounts: targetPayload.dailyReviewCounts,
                 settings: nil,
                 serverTimestamp: targetPayload.serverTimestamp
             )
@@ -201,13 +209,18 @@ public final class WordStore: ObservableObject {
 
         let beforeCards = cards
         let beforeLogs = reviewLogs
-        let beforeDeleted = deletedCardIDs
+        let beforeDailyCounts = dailyReviewCounts
+        let beforeDeleted = deletedCards
         let beforeSettings = settings
 
         _ = mergeSyncPayload(payload, persistAfter: false)
         lastKnownWordsModDate = diskModDate
 
-        return cards != beforeCards || reviewLogs != beforeLogs || deletedCardIDs != beforeDeleted || settings != beforeSettings
+        return cards != beforeCards
+            || reviewLogs != beforeLogs
+            || dailyReviewCounts != beforeDailyCounts
+            || deletedCards != beforeDeleted
+            || settings != beforeSettings
     }
 
     @discardableResult
@@ -261,12 +274,61 @@ public final class WordStore: ObservableObject {
 
     // MARK: - Portable Payload & Merge
 
+    private var sortedDeletedCardRecords: [DeletedCardRecord] {
+        deletedCards
+            .map { DeletedCardRecord(id: $0.key, deletedAt: $0.value) }
+            .sorted { lhs, rhs in
+                if lhs.deletedAt != rhs.deletedAt { return lhs.deletedAt > rhs.deletedAt }
+                return lhs.id.uuidString < rhs.id.uuidString
+            }
+    }
+
+    public func compactHistory(now: Date = Date(), calendar: Calendar = .current) {
+        let tombstoneCutoff = calendar.date(byAdding: .day, value: -Self.tombstoneRetentionDays, to: now)
+            ?? now.addingTimeInterval(-Double(Self.tombstoneRetentionDays) * 86_400)
+
+        var activeTombstones = deletedCards
+            .filter { $0.value >= tombstoneCutoff }
+            .sorted { lhs, rhs in
+                if lhs.value != rhs.value { return lhs.value > rhs.value }
+                return lhs.key.uuidString < rhs.key.uuidString
+            }
+        if activeTombstones.count > Self.maxTombstones {
+            activeTombstones = Array(activeTombstones.prefix(Self.maxTombstones))
+        }
+        deletedCards = Dictionary(uniqueKeysWithValues: activeTombstones.map { ($0.key, $0.value) })
+
+        let currentStudyDay = SpacedRepetition.studyDayStart(for: now, calendar: calendar)
+        let logCutoffDay = calendar.date(byAdding: .day, value: -Self.detailedReviewLogRetentionDays, to: currentStudyDay)
+            ?? currentStudyDay.addingTimeInterval(-Double(Self.detailedReviewLogRetentionDays) * 86_400)
+
+        var keptLogs: [ReviewLogEntry] = []
+        var compactedCounts: [String: Int] = [:]
+        for entry in reviewLogs {
+            let entryStudyDay = SpacedRepetition.studyDayStart(for: entry.timestamp, calendar: calendar)
+            if entryStudyDay < logCutoffDay {
+                let key = SpacedRepetition.studyDayKey(for: entry.timestamp, calendar: calendar)
+                compactedCounts[key, default: 0] += 1
+            } else {
+                keptLogs.append(entry)
+            }
+        }
+
+        var mergedDaily = dailyReviewCounts.filter { $0.value > 0 }
+        for (dayKey, count) in compactedCounts where count > 0 {
+            mergedDaily[dayKey] = max(mergedDaily[dayKey] ?? 0, count)
+        }
+        dailyReviewCounts = mergedDaily
+        reviewLogs = keptLogs.sorted { $0.timestamp < $1.timestamp }
+    }
+
     /// Portable JSON payload without Mac-specific `settings` (for export / Scriptable / Android).
     public func exportSyncPayload() -> SyncPayload {
         SyncPayload(
             cards: cards,
-            deletedCardIDs: Array(deletedCardIDs),
+            deletedCards: sortedDeletedCardRecords,
             reviewLogs: reviewLogs,
+            dailyReviewCounts: dailyReviewCounts,
             settings: nil,
             serverTimestamp: Date()
         )
@@ -276,8 +338,9 @@ public final class WordStore: ObservableObject {
     private func exportDatabasePayload() -> SyncPayload {
         SyncPayload(
             cards: cards,
-            deletedCardIDs: Array(deletedCardIDs),
+            deletedCards: sortedDeletedCardRecords,
             reviewLogs: reviewLogs,
+            dailyReviewCounts: dailyReviewCounts,
             settings: settings,
             serverTimestamp: Date()
         )
@@ -293,8 +356,9 @@ public final class WordStore: ObservableObject {
         if let payload = try? Self.decoder.decode(SyncPayload.self, from: data) {
             incoming = SyncPayload(
                 cards: payload.cards,
-                deletedCardIDs: payload.deletedCardIDs,
+                deletedCards: payload.deletedCards,
                 reviewLogs: payload.reviewLogs,
+                dailyReviewCounts: payload.dailyReviewCounts,
                 settings: nil,
                 serverTimestamp: payload.serverTimestamp
             )
@@ -302,8 +366,9 @@ public final class WordStore: ObservableObject {
             let legacyCards = try Self.decoder.decode([WordCard].self, from: data)
             incoming = SyncPayload(
                 cards: legacyCards,
-                deletedCardIDs: [],
+                deletedCards: [],
                 reviewLogs: [],
+                dailyReviewCounts: [:],
                 settings: nil,
                 serverTimestamp: Date()
             )
@@ -361,12 +426,34 @@ public final class WordStore: ObservableObject {
     }
 
     @discardableResult
-    public func mergeSyncPayload(_ incoming: SyncPayload, persistAfter: Bool = true) -> SyncPayload {
-        deletedCardIDs.formUnion(incoming.deletedCardIDs)
+    public func mergeSyncPayload(_ incoming: SyncPayload, persistAfter: Bool = true, now: Date = Date()) -> SyncPayload {
+        for record in incoming.deletedCards {
+            if let existing = deletedCards[record.id] {
+                if record.deletedAt > existing {
+                    deletedCards[record.id] = record.deletedAt
+                }
+            } else {
+                deletedCards[record.id] = record.deletedAt
+            }
+        }
+        // Prune expired/overflow tombstones BEFORE filtering cards
+        let tombstoneCutoff = Calendar.current.date(byAdding: .day, value: -Self.tombstoneRetentionDays, to: now)
+            ?? now.addingTimeInterval(-Double(Self.tombstoneRetentionDays) * 86_400)
+        var prunedTombstones = deletedCards
+            .filter { $0.value >= tombstoneCutoff }
+            .sorted { lhs, rhs in
+                if lhs.value != rhs.value { return lhs.value > rhs.value }
+                return lhs.key.uuidString < rhs.key.uuidString
+            }
+        if prunedTombstones.count > Self.maxTombstones {
+            prunedTombstones = Array(prunedTombstones.prefix(Self.maxTombstones))
+        }
+        deletedCards = Dictionary(uniqueKeysWithValues: prunedTombstones.map { ($0.key, $0.value) })
+        let activeDeletedIDs = deletedCardIDs
 
         var byID: [UUID: WordCard] = [:]
         var termKeyToID: [String: UUID] = [:]
-        for card in cards where !deletedCardIDs.contains(card.id) {
+        for card in cards where !activeDeletedIDs.contains(card.id) {
             let key = Self.termKey(term: card.term, language: card.language)
             if !key.isEmpty, let existingID = termKeyToID[key], let existing = byID[existingID] {
                 if card.reviewCount > existing.reviewCount ||
@@ -399,7 +486,7 @@ public final class WordStore: ObservableObject {
             }
         }
 
-        for remote in incoming.cards where !deletedCardIDs.contains(remote.id) {
+        for remote in incoming.cards where !activeDeletedIDs.contains(remote.id) {
             let key = Self.termKey(term: remote.term, language: remote.language)
             let targetID: UUID
             if byID[remote.id] != nil {
@@ -450,6 +537,13 @@ public final class WordStore: ObservableObject {
         for entry in reviewLogs { logsByID[entry.id] = entry }
         for entry in incoming.reviewLogs { logsByID[entry.id] = entry }
         self.reviewLogs = logsByID.values.sorted { $0.timestamp < $1.timestamp }
+
+        var mergedDaily = dailyReviewCounts.filter { $0.value > 0 }
+        for (dayKey, count) in incoming.dailyReviewCounts where count > 0 {
+            mergedDaily[dayKey] = max(mergedDaily[dayKey] ?? 0, count)
+        }
+        self.dailyReviewCounts = mergedDaily
+        compactHistory(now: now)
 
         // Only update settings if payload explicitly carries them (never overwrite from mobile sync)
         if let incomingSettings = incoming.settings {
@@ -609,7 +703,7 @@ public final class WordStore: ObservableObject {
             createdAt: now,
             updatedAt: now
         )
-        deletedCardIDs.remove(card.id)
+        deletedCards.removeValue(forKey: card.id)
         cards.insert(card, at: 0)
         saveDatabase()
         return card
@@ -638,9 +732,10 @@ public final class WordStore: ObservableObject {
         return true
     }
 
-    public func deleteCard(id: UUID) {
+    public func deleteCard(id: UUID, now: Date = Date()) {
         cards.removeAll { $0.id == id }
-        deletedCardIDs.insert(id)
+        deletedCards[id] = now
+        compactHistory(now: now)
         saveDatabase()
     }
 
@@ -687,6 +782,7 @@ public final class WordStore: ObservableObject {
 
         let entry = ReviewLogEntry(cardId: id, timestamp: now, grade: grade, mode: mode)
         reviewLogs.append(entry)
+        compactHistory(now: now)
 
         saveDatabase()
     }
@@ -699,7 +795,7 @@ public final class WordStore: ObservableObject {
             let key = Self.termKey(term: item.term, language: item.language)
             if findExisting(term: item.term, language: item.language) == nil &&
                 (key.isEmpty || seenKeys.insert(key).inserted) {
-                deletedCardIDs.remove(item.id)
+                deletedCards.removeValue(forKey: item.id)
                 toInsert.append(item)
             }
         }
@@ -768,31 +864,35 @@ public final class WordStore: ObservableObject {
 
     public func todayReviewedCount(now: Date = Date()) -> Int {
         let calendar = Calendar.current
-        let currentStudyDay = SpacedRepetition.studyDayStart(for: now, calendar: calendar)
-        return reviewLogs.reduce(into: 0) { count, log in
-            if SpacedRepetition.studyDayStart(for: log.timestamp, calendar: calendar) == currentStudyDay {
+        let todayKey = SpacedRepetition.studyDayKey(for: now, calendar: calendar)
+        let logCount = reviewLogs.reduce(into: 0) { count, log in
+            if SpacedRepetition.studyDayKey(for: log.timestamp, calendar: calendar) == todayKey {
                 count += 1
             }
         }
+        return max(logCount, dailyReviewCounts[todayKey] ?? 0)
     }
 
     public func currentStreakDays(now: Date = Date()) -> Int {
         let calendar = Calendar.current
-        let activeDays = Set(reviewLogs.map { SpacedRepetition.studyDayStart(for: $0.timestamp, calendar: calendar) })
+        var activeDays = Set(reviewLogs.map { SpacedRepetition.studyDayKey(for: $0.timestamp, calendar: calendar) })
+        for (dayKey, count) in dailyReviewCounts where count > 0 {
+            activeDays.insert(dayKey)
+        }
         guard !activeDays.isEmpty else { return 0 }
 
         var streak = 0
         var cursor = SpacedRepetition.studyDayStart(for: now, calendar: calendar)
 
-        if !activeDays.contains(cursor) {
+        if !activeDays.contains(SpacedRepetition.studyDayKey(for: cursor, calendar: calendar)) {
             guard let yesterday = calendar.date(byAdding: .day, value: -1, to: cursor),
-                  activeDays.contains(yesterday) else {
+                  activeDays.contains(SpacedRepetition.studyDayKey(for: yesterday, calendar: calendar)) else {
                 return 0
             }
             cursor = yesterday
         }
 
-        while activeDays.contains(cursor) {
+        while activeDays.contains(SpacedRepetition.studyDayKey(for: cursor, calendar: calendar)) {
             streak += 1
             guard let previous = calendar.date(byAdding: .day, value: -1, to: cursor) else { break }
             cursor = previous
@@ -803,7 +903,7 @@ public final class WordStore: ObservableObject {
 
     // MARK: - Persistence & Migration
 
-    private func decodeDirectoryPayload(at dir: URL) -> (payload: SyncPayload?, legacySettings: AppSettings?, foundLegacySidecars: Bool) {
+    private func decodeDirectoryPayload(at dir: URL) -> (payload: SyncPayload?, legacySettings: AppSettings?, foundLegacySidecars: Bool, needsLegacyTombstoneRewrite: Bool) {
         let dirWordsURL = dir.appendingPathComponent("words.json")
         let dirBackupURL = dir.appendingPathComponent("words.backup.json")
         let dirReviewsURL = dir.appendingPathComponent("reviews.json")
@@ -811,17 +911,34 @@ public final class WordStore: ObservableObject {
         let dirSettingsURL = dir.appendingPathComponent("settings.json")
 
         var cardsResult: [WordCard] = []
-        var deletedResult: Set<UUID> = []
+        var deletedResult: [UUID: Date] = [:]
         var logsByID: [UUID: ReviewLogEntry] = [:]
+        var dailyCountsResult: [String: Int] = [:]
         var embeddedSettings: AppSettings?
+        var serverTimestamp = Date()
         var foundAnyData = false
+        var needsLegacyTombstoneRewrite = false
 
         for fileURL in [dirWordsURL, dirBackupURL] {
             guard let data = try? Data(contentsOf: fileURL) else { continue }
+            if let rawText = String(data: data, encoding: .utf8),
+               rawText.contains("\"deletedCardIDs\"") {
+                needsLegacyTombstoneRewrite = true
+            }
             if let unified = try? Self.decoder.decode(SyncPayload.self, from: data) {
                 cardsResult = unified.cards
-                deletedResult.formUnion(unified.deletedCardIDs)
+                serverTimestamp = unified.serverTimestamp
+                for rec in unified.deletedCards {
+                    if let existing = deletedResult[rec.id] {
+                        if rec.deletedAt > existing { deletedResult[rec.id] = rec.deletedAt }
+                    } else {
+                        deletedResult[rec.id] = rec.deletedAt
+                    }
+                }
                 for log in unified.reviewLogs { logsByID[log.id] = log }
+                for (dayKey, count) in unified.dailyReviewCounts where count > 0 {
+                    dailyCountsResult[dayKey] = max(dailyCountsResult[dayKey] ?? 0, count)
+                }
                 embeddedSettings = unified.settings
                 foundAnyData = true
                 break
@@ -834,7 +951,10 @@ public final class WordStore: ObservableObject {
 
         if let data = try? Data(contentsOf: dirDeletedURL),
            let legacyDeleted = try? Self.decoder.decode([UUID].self, from: data) {
-            deletedResult.formUnion(legacyDeleted)
+            for id in legacyDeleted where deletedResult[id] == nil {
+                deletedResult[id] = serverTimestamp
+            }
+            needsLegacyTombstoneRewrite = true
             foundAnyData = true
         }
         if let data = try? Data(contentsOf: dirReviewsURL),
@@ -853,17 +973,19 @@ public final class WordStore: ObservableObject {
             FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path)
         }
 
+        let deletedRecords = deletedResult.map { DeletedCardRecord(id: $0.key, deletedAt: $0.value) }
         let payload: SyncPayload? = foundAnyData
             ? SyncPayload(
-                cards: cardsResult.filter { !deletedResult.contains($0.id) },
-                deletedCardIDs: Array(deletedResult),
+                cards: cardsResult,
+                deletedCards: deletedRecords,
                 reviewLogs: logsByID.values.sorted { $0.timestamp < $1.timestamp },
+                dailyReviewCounts: dailyCountsResult,
                 settings: embeddedSettings ?? legacySettings,
-                serverTimestamp: Date()
+                serverTimestamp: serverTimestamp
             )
             : nil
 
-        return (payload, legacySettings, foundLegacySidecars)
+        return (payload, legacySettings, foundLegacySidecars, needsLegacyTombstoneRewrite)
     }
 
     private func loadAndMigrateFromDisk() {
@@ -871,11 +993,20 @@ public final class WordStore: ObservableObject {
 
         let result = decodeDirectoryPayload(at: directoryURL)
         var migratedFromUserDefaults = false
+        var compactedOnLoad = false
 
         if let payload = result.payload {
-            self.deletedCardIDs = Set(payload.deletedCardIDs)
-            self.cards = Self.deduplicateCards(payload.cards.filter { !deletedCardIDs.contains($0.id) })
+            let beforeDeletedCount = payload.deletedCards.count
+            let beforeLogsCount = payload.reviewLogs.count
+
+            self.deletedCards = Dictionary(uniqueKeysWithValues: payload.deletedCards.map { ($0.id, $0.deletedAt) })
             self.reviewLogs = payload.reviewLogs
+            self.dailyReviewCounts = payload.dailyReviewCounts
+            compactHistory(now: Date())
+            compactedOnLoad = (deletedCards.count != beforeDeletedCount) || (reviewLogs.count != beforeLogsCount)
+
+            let activeDeletedIDs = deletedCardIDs
+            self.cards = Self.deduplicateCards(payload.cards.filter { !activeDeletedIDs.contains($0.id) })
             if let embedded = payload.settings {
                 self.settings = embedded
             }
@@ -897,6 +1028,8 @@ public final class WordStore: ObservableObject {
 
         let needsWrite = migratedFromUserDefaults
             || result.foundLegacySidecars
+            || result.needsLegacyTombstoneRewrite
+            || compactedOnLoad
             || result.payload?.settings == nil
             || !FileManager.default.fileExists(atPath: wordsURL.path)
 
@@ -908,12 +1041,7 @@ public final class WordStore: ObservableObject {
     }
 
     public static func backupFilename(for date: Date, calendar: Calendar = .current) -> String {
-        let studyDay = SpacedRepetition.studyDayStart(for: date, calendar: calendar)
-        let comps = calendar.dateComponents([.year, .month, .day], from: studyDay)
-        let y = comps.year ?? 2026
-        let m = comps.month ?? 1
-        let d = comps.day ?? 1
-        return String(format: "words_%04d-%02d-%02d.json", y, m, d)
+        "words_\(SpacedRepetition.studyDayKey(for: date, calendar: calendar)).json"
     }
 
     private static func isBackupFilename(_ name: String) -> Bool {

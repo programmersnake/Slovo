@@ -582,6 +582,9 @@
   function toNFC(str) { return String(str == null ? "" : str).normalize("NFC"); }
   const LEECH_THRESHOLD = 5;
   const STUDY_DAY_ROLLOVER_HOUR = 4;
+  const TOMBSTONE_RETENTION_DAYS = 90;
+  const MAX_TOMBSTONES = 500;
+  const REVIEW_LOG_RETENTION_DAYS = 14;
   const CEFR_TAGS = ["A1", "A2", "B1", "B2", "C1", "C2"];
   const SUGGESTED_TAGS = ["basics", "phrases", "travel", "food", "shopping", "work", "daily", "feelings", "help", "verbs", "A1", "A2", "B1", "B2"];
   const UNTAGGED_FILTER = "__untagged__";
@@ -655,12 +658,112 @@
           return JSON.parse(raw);
         }
       } catch (e) {}
-      return { cards: [], deletedCardIDs: [], reviewLogs: [], settings: null };
+      return { cards: [], deletedCards: [], reviewLogs: [], dailyReviewCounts: {}, settings: null };
     }
     if (window.__SLOVO_INITIAL_PAYLOAD__ && typeof window.__SLOVO_INITIAL_PAYLOAD__ === "object") {
       return window.__SLOVO_INITIAL_PAYLOAD__;
     }
-    return { cards: [], deletedCardIDs: [], reviewLogs: [], settings: null };
+    return { cards: [], deletedCards: [], reviewLogs: [], dailyReviewCounts: {}, settings: null };
+  }
+
+  function studyDayStartMs(ms) {
+    const d = new Date(ms);
+    if (d.getHours() < STUDY_DAY_ROLLOVER_HOUR) {
+      d.setDate(d.getDate() - 1);
+    }
+    d.setHours(STUDY_DAY_ROLLOVER_HOUR, 0, 0, 0);
+    return d.getTime();
+  }
+
+  function studyDayKeyFromMs(ms) {
+    const d = new Date(studyDayStartMs(ms));
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return y + "-" + m + "-" + day;
+  }
+
+  function normalizeAndPruneDeletedCards(rawDeletedCards, rawLegacyIDs, fallbackIso, nowMs) {
+    const fallbackMs = Date.parse(fallbackIso || "") || nowMs;
+    const byId = {};
+    (Array.isArray(rawDeletedCards) ? rawDeletedCards : []).forEach(function(rec) {
+      if (!rec || typeof rec !== "object") return;
+      const id = String(rec.id || "").trim();
+      if (!id) return;
+      const parsedTs = Date.parse(rec.deletedAt || "");
+      const ts = Number.isFinite(parsedTs) ? parsedTs : fallbackMs;
+      if (!byId[id] || ts > byId[id]) {
+        byId[id] = ts;
+      }
+    });
+    (Array.isArray(rawLegacyIDs) ? rawLegacyIDs : []).forEach(function(rawId) {
+      const id = String(rawId || "").trim();
+      if (!id || byId[id] !== undefined) return;
+      byId[id] = fallbackMs;
+    });
+    const cutoffMs = nowMs - TOMBSTONE_RETENTION_DAYS * 86400 * 1000;
+    const active = Object.keys(byId)
+      .filter(function(id) { return byId[id] >= cutoffMs; })
+      .sort(function(a, b) {
+        if (byId[b] !== byId[a]) return byId[b] - byId[a];
+        return a < b ? -1 : (a > b ? 1 : 0);
+      })
+      .slice(0, MAX_TOMBSTONES);
+    return active.map(function(id) {
+      return { id: id, deletedAt: new Date(byId[id]).toISOString() };
+    });
+  }
+
+  function compactReviewHistory(rawLogs, rawDailyCounts, nowMs) {
+    const cutoffDate = new Date(studyDayStartMs(nowMs));
+    cutoffDate.setDate(cutoffDate.getDate() - REVIEW_LOG_RETENTION_DAYS);
+    const cutoffMs = cutoffDate.getTime();
+
+    const logsById = {};
+    (Array.isArray(rawLogs) ? rawLogs : []).forEach(function(l) {
+      if (!l || typeof l !== "object") return;
+      const ts = Date.parse(l.timestamp || "");
+      if (!Number.isFinite(ts)) return;
+      const key = String(l.id || (l.cardId + "::" + l.timestamp));
+      logsById[key] = l;
+    });
+
+    const keptLogs = [];
+    const oldCounts = {};
+    Object.keys(logsById).forEach(function(k) {
+      const l = logsById[k];
+      const ts = Date.parse(l.timestamp || "");
+      const dayStart = studyDayStartMs(ts);
+      if (dayStart < cutoffMs) {
+        const dayKey = studyDayKeyFromMs(ts);
+        oldCounts[dayKey] = (oldCounts[dayKey] || 0) + 1;
+      } else {
+        keptLogs.push(l);
+      }
+    });
+    keptLogs.sort(function(a, b) {
+      return (Date.parse(a.timestamp || "") || 0) - (Date.parse(b.timestamp || "") || 0);
+    });
+
+    const daily = {};
+    if (rawDailyCounts && typeof rawDailyCounts === "object" && !Array.isArray(rawDailyCounts)) {
+      Object.keys(rawDailyCounts).forEach(function(dayKey) {
+        const c = Number(rawDailyCounts[dayKey]) || 0;
+        if (dayKey && c > 0) daily[dayKey] = Math.floor(c);
+      });
+    }
+    Object.keys(oldCounts).forEach(function(dayKey) {
+      const c = oldCounts[dayKey] || 0;
+      if (c > 0) {
+        daily[dayKey] = Math.max(daily[dayKey] || 0, c);
+      }
+    });
+
+    const sortedDaily = {};
+    Object.keys(daily).sort().forEach(function(dayKey) {
+      sortedDaily[dayKey] = daily[dayKey];
+    });
+    return { reviewLogs: keptLogs, dailyReviewCounts: sortedDaily };
   }
 
   function dedupeCardsList(rawCards) {
@@ -701,12 +804,26 @@
   }
 
   const INITIAL = loadInitialPayload();
-  const INITIAL_CARDS = dedupeCardsList(Array.isArray(INITIAL.cards) ? INITIAL.cards : []);
+  const BOOT_NOW_MS = Date.now();
+  const INITIAL_DELETED_CARDS = normalizeAndPruneDeletedCards(
+    INITIAL.deletedCards,
+    INITIAL.deletedCardIDs,
+    INITIAL.serverTimestamp,
+    BOOT_NOW_MS
+  );
+  const INITIAL_DELETED_SET = new Set(INITIAL_DELETED_CARDS.map(function(rec) { return rec.id; }));
+  const INITIAL_CARDS = dedupeCardsList(
+    (Array.isArray(INITIAL.cards) ? INITIAL.cards : []).filter(function(c) {
+      return c && !INITIAL_DELETED_SET.has(String(c.id || ""));
+    })
+  );
+  const INITIAL_HISTORY = compactReviewHistory(INITIAL.reviewLogs, INITIAL.dailyReviewCounts, BOOT_NOW_MS);
 
   const state = {
     cards: INITIAL_CARDS,
-    deletedCardIDs: Array.isArray(INITIAL.deletedCardIDs) ? INITIAL.deletedCardIDs : [],
-    reviewLogs: Array.isArray(INITIAL.reviewLogs) ? INITIAL.reviewLogs : [],
+    deletedCards: INITIAL_DELETED_CARDS,
+    reviewLogs: INITIAL_HISTORY.reviewLogs,
+    dailyReviewCounts: INITIAL_HISTORY.dailyReviewCounts,
     settings: INITIAL.settings || null,
     tab: "add",
     langFilter: "all",
@@ -782,12 +899,18 @@
   }
 
   window.__exportPayloadJSON = function() {
+    const nowMs = Date.now();
+    state.deletedCards = normalizeAndPruneDeletedCards(state.deletedCards, null, new Date(nowMs).toISOString(), nowMs);
+    const compacted = compactReviewHistory(state.reviewLogs, state.dailyReviewCounts, nowMs);
+    state.reviewLogs = compacted.reviewLogs;
+    state.dailyReviewCounts = compacted.dailyReviewCounts;
     return JSON.stringify({
       cards: state.cards,
-      deletedCardIDs: state.deletedCardIDs,
+      deletedCards: state.deletedCards,
       reviewLogs: state.reviewLogs,
+      dailyReviewCounts: state.dailyReviewCounts,
       settings: state.settings,
-      serverTimestamp: new Date().toISOString()
+      serverTimestamp: new Date(nowMs).toISOString()
     });
   };
 
@@ -1211,15 +1334,6 @@
     return (Number.isInteger(months) ? months : months.toFixed(1)) + " міс";
   }
 
-  function studyDayStartMs(ms) {
-    const d = new Date(ms);
-    if (d.getHours() < STUDY_DAY_ROLLOVER_HOUR) {
-      d.setDate(d.getDate() - 1);
-    }
-    d.setHours(STUDY_DAY_ROLLOVER_HOUR, 0, 0, 0);
-    return d.getTime();
-  }
-
   function nextStudyDayDueMs(nowMs, ivDays) {
     const d = new Date(studyDayStartMs(nowMs));
     const wholeDays = Math.max(1, Math.round(ivDays));
@@ -1280,24 +1394,32 @@
   }
 
   function todayReviewedCount() {
-    const currentDay = studyDayStartMs(Date.now());
-    return state.reviewLogs.filter(function(l) {
-      return studyDayStartMs(Date.parse(l.timestamp)) === currentDay;
+    const todayKey = studyDayKeyFromMs(Date.now());
+    const logCount = state.reviewLogs.filter(function(l) {
+      return studyDayKeyFromMs(Date.parse(l.timestamp)) === todayKey;
     }).length;
+    return Math.max(logCount, (state.dailyReviewCounts && state.dailyReviewCounts[todayKey]) || 0);
   }
 
   function streakDays() {
-    const days = new Set(state.reviewLogs.map(function(l) {
-      return studyDayStartMs(Date.parse(l.timestamp));
-    }));
+    const days = new Set();
+    state.reviewLogs.forEach(function(l) {
+      const ts = Date.parse(l.timestamp);
+      if (Number.isFinite(ts)) days.add(studyDayKeyFromMs(ts));
+    });
+    if (state.dailyReviewCounts && typeof state.dailyReviewCounts === "object") {
+      Object.keys(state.dailyReviewCounts).forEach(function(dayKey) {
+        if ((state.dailyReviewCounts[dayKey] || 0) > 0) days.add(dayKey);
+      });
+    }
     if (days.size === 0) return 0;
     const cursor = new Date(studyDayStartMs(Date.now()));
-    if (!days.has(cursor.getTime())) {
+    if (!days.has(studyDayKeyFromMs(cursor.getTime()))) {
       cursor.setDate(cursor.getDate() - 1);
-      if (!days.has(cursor.getTime())) return 0;
+      if (!days.has(studyDayKeyFromMs(cursor.getTime()))) return 0;
     }
     let streak = 0;
-    while (days.has(cursor.getTime())) {
+    while (days.has(studyDayKeyFromMs(cursor.getTime()))) {
       streak++;
       cursor.setDate(cursor.getDate() - 1);
     }
@@ -2639,8 +2761,11 @@
     render();
   };
   window.deleteCardById = function(id) {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     state.cards = state.cards.filter(function(c) { return String(c.id) !== String(id); });
-    if (!state.deletedCardIDs.includes(id)) state.deletedCardIDs.push(id);
+    const updated = state.deletedCards.concat([{ id: String(id), deletedAt: nowIso }]);
+    state.deletedCards = normalizeAndPruneDeletedCards(updated, null, nowIso, nowMs);
     state.editingId = null;
     refreshStudyQueue();
     saveState();
@@ -2666,9 +2791,18 @@
       return;
     }
     const p = res.payload;
-    state.cards = Array.isArray(p.cards) ? p.cards : [];
-    state.deletedCardIDs = Array.isArray(p.deletedCardIDs) ? p.deletedCardIDs : [];
-    state.reviewLogs = Array.isArray(p.reviewLogs) ? p.reviewLogs : [];
+    const nowMs = Date.now();
+    const prunedDeleted = normalizeAndPruneDeletedCards(p.deletedCards, p.deletedCardIDs, p.serverTimestamp, nowMs);
+    const deletedSet = new Set(prunedDeleted.map(function(rec) { return rec.id; }));
+    state.cards = dedupeCardsList(
+      (Array.isArray(p.cards) ? p.cards : []).filter(function(c) {
+        return c && !deletedSet.has(String(c.id || ""));
+      })
+    );
+    state.deletedCards = prunedDeleted;
+    const compacted = compactReviewHistory(p.reviewLogs, p.dailyReviewCounts, nowMs);
+    state.reviewLogs = compacted.reviewLogs;
+    state.dailyReviewCounts = compacted.dailyReviewCounts;
     if (!state.addTerm.trim()) {
       state.addLang = inferDefaultAddLang(state.cards, state.settings);
       state.addLangLocked = false;

@@ -133,7 +133,7 @@ Default new card state: `repetition = 0`, `intervalDays = 0`, `easeFactor = 2.5`
 
 ### Storage Layout (`words.json` + `backups/`)
 
-- **`words.json`** — single atomic JSON file storing `cards`, `deletedCardIDs`, `reviewLogs`, optional `settings`, and `serverTimestamp`.
+- **`words.json`** — single atomic JSON file storing `cards`, `deletedCards` (timestamped tombstones), `reviewLogs` (last 14 study days), `dailyReviewCounts` (compacted daily review counts older than 14 study days), optional `settings`, and `serverTimestamp`.
 - **`backups/words_YYYY-MM-DD.json`** — rolling daily pre-edit snapshot (created once per active study day when the existing database is non-empty); strictly the **5 newest snapshots** are retained.
 - **Mobile debounced saves:** rapid flashcard grading batches writes with a `2.5 s` idle debounce and flushes immediately on queue end, tab switch, `visibilitychange`, `pagehide`, and app pause/close.
 
@@ -160,19 +160,28 @@ Default new card state: `repetition = 0`, `intervalDays = 0`, `easeFactor = 2.5`
       "updatedAt": "2026-12-18T19:00:00Z"
     }
   ],
-  "deletedCardIDs": [],
+  "dailyReviewCounts": {
+    "2026-11-30": 12
+  },
+  "deletedCards": [
+    {
+      "deletedAt": "2026-12-18T19:00:00Z",
+      "id": "22222222-2222-2222-2222-222222222222"
+    }
+  ],
   "reviewLogs": [],
   "serverTimestamp": "2026-12-18T19:00:00Z",
   "settings": null
 }
 ```
 
-- **LWW merge rules:**
-  1. `deletedCardIDs = union(local, incoming)`.
-  2. Drop any card whose `id` is in `deletedCardIDs`.
-  3. For matching card `id`, keep the version with the newer ISO-8601 `updatedAt` (both `Z` and fractional `.SSS Z` formats are supported).
-  4. Deduplicate `reviewLogs` by `id` and sort ascending by `timestamp`.
-  5. Only update `settings` if `incoming.settings != null` (portable exports and mobile apps always write `settings: null`).
+- **LWW merge & retention rules:**
+  1. `deletedCards` are merged by `id`, keeping the newer `deletedAt`. Legacy `"deletedCardIDs": ["<uuid>"]` arrays are read transparently using `serverTimestamp` as `deletedAt` and are never emitted on write.
+  2. Tombstones older than **90 days** are pruned (capped at the **500 newest** records) *before* filtering `cards`.
+  3. Drop any card whose `id` is in the active `deletedCards` set.
+  4. For matching card `id` (or matching normalized `term` + `language`), keep the version with the newer ISO-8601 `updatedAt` (both `Z` and fractional `.SSS Z` formats are supported).
+  5. Deduplicate `reviewLogs` by `id`. Keep full log entries for the last **14 study days** (`04:00` local rollover); compact older study days into `dailyReviewCounts["YYYY-MM-DD"] = max(local, incoming, uncompactedCount)` and drop those older entries from `reviewLogs`.
+  6. Only update `settings` if `incoming.settings != null` (portable exports and mobile apps always write `settings: null`).
 - **Anki `.tsv` format:** headers `#separator:tab`, `#html:false`, `#tags column:5`. Columns: `term`, `translationUA` (with optional ` [EN: ...]` suffix), `example`, `language`, `tags` (`slovo::<lang>` plus normalized tags with spaces encoded as `_`).
 
 ---

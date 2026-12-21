@@ -449,7 +449,8 @@ func runAllTests() async {
         let migrated = WordStore(directoryURL: legacyDir)
         assertEqual(migrated.cards.count, 1, "Deleted card must be excluded during legacy migration")
         assertEqual(migrated.cards[0].term, "un croissant")
-        assertEqual(migrated.reviewLogs.count, 1)
+        assertEqual(migrated.reviewLogs.count, 0, "Historical 2023 review log must compact out of reviewLogs")
+        assertEqual(migrated.dailyReviewCounts[SpacedRepetition.studyDayKey(for: now)], 1, "Historical 2023 review log must be preserved in dailyReviewCounts")
         assertEqual(migrated.settings.defaultLanguage, .english)
         assertEqual(migrated.settings.flashcardDirection, .reverse)
 
@@ -1019,6 +1020,191 @@ func runAllTests() async {
         assertEqual(mgStore.cards.first(where: { $0.id == cardB.id })?.tags, [])
 
         print("✓ Punctuation, contractions, synonyms, cross-UUID merge & Tag Manager tests passed")
+    }
+
+    // 11. Timestamped tombstones (90d TTL, max 500, legacy migration) & reviewLogs compaction (14d)
+    do {
+        let cal = Calendar.current
+        let now = Date()
+        let oldDeletedID = UUID()
+        let recentDeletedID = UUID()
+        let keptCardID = UUID()
+        let expiredTombstoneCardID = UUID()
+        let legacyServerTs = cal.date(byAdding: .day, value: -10, to: now)!
+        let oldDeletedAt = cal.date(byAdding: .day, value: -95, to: now)!
+
+        // Legacy deletedCardIDs decodes into deletedCards and re-encodes WITHOUT deletedCardIDs
+        let isoFmt = ISO8601DateFormatter()
+        let legacyJSON = """
+        {
+          "cards": [
+            {
+              "id": "\(recentDeletedID.uuidString)",
+              "term": "supprimé",
+              "translationUA": "видалене",
+              "language": "fr",
+              "createdAt": "\(isoFmt.string(from: legacyServerTs))",
+              "updatedAt": "\(isoFmt.string(from: legacyServerTs))"
+            },
+            {
+              "id": "\(keptCardID.uuidString)",
+              "term": "gardé",
+              "translationUA": "збережене",
+              "language": "fr",
+              "createdAt": "\(isoFmt.string(from: legacyServerTs))",
+              "updatedAt": "\(isoFmt.string(from: legacyServerTs))"
+            }
+          ],
+          "deletedCardIDs": ["\(recentDeletedID.uuidString)"],
+          "reviewLogs": [],
+          "serverTimestamp": "\(isoFmt.string(from: legacyServerTs))"
+        }
+        """
+        let compDir = FileManager.default.temporaryDirectory.appendingPathComponent("SlovoTests-Compact-\(UUID().uuidString)", isDirectory: true)
+        try! FileManager.default.createDirectory(at: compDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: compDir) }
+        let compWordsURL = compDir.appendingPathComponent("words.json")
+        try! legacyJSON.data(using: .utf8)!.write(to: compWordsURL)
+
+        let compStore = WordStore(directoryURL: compDir)
+        assertEqual(compStore.cards.map(\.id), [keptCardID], "Legacy deletedCardIDs must filter out deleted card")
+        assertTrue(compStore.deletedCards[recentDeletedID] != nil, "Legacy deletedCardIDs must migrate into deletedCards")
+        let rewritten = try! String(contentsOf: compWordsURL, encoding: .utf8)
+        assertTrue(rewritten.contains("\"deletedCards\""), "Rewritten words.json must emit deletedCards")
+        assertTrue(!rewritten.contains("\"deletedCardIDs\""), "Rewritten words.json must NOT emit legacy deletedCardIDs")
+
+        // Prune >90d tombstones BEFORE filtering cards on merge; keep <90d tombstones
+        let expiredTombstonePayload = SyncPayload(
+            cards: [
+                WordCard(id: expiredTombstoneCardID, term: "ressuscité", translationUA: "відновлене", language: .french),
+                WordCard(id: recentDeletedID, term: "supprimé", translationUA: "видалене", language: .french)
+            ],
+            deletedCards: [
+                DeletedCardRecord(id: oldDeletedID, deletedAt: oldDeletedAt),
+                DeletedCardRecord(id: expiredTombstoneCardID, deletedAt: oldDeletedAt)
+            ],
+            reviewLogs: [],
+            settings: nil,
+            serverTimestamp: now
+        )
+        _ = compStore.mergeSyncPayload(expiredTombstonePayload, persistAfter: false, now: now)
+        assertTrue(compStore.deletedCards[oldDeletedID] == nil, "Tombstone older than 90 days must be pruned")
+        assertTrue(compStore.deletedCards[expiredTombstoneCardID] == nil, "Expired tombstone must be pruned")
+        assertTrue(compStore.deletedCards[recentDeletedID] != nil, "Tombstone younger than 90 days must be retained")
+        assertTrue(compStore.cards.contains(where: { $0.id == expiredTombstoneCardID }), "Card matching >90d tombstone must not be blocked after TTL")
+        assertTrue(!compStore.cards.contains(where: { $0.id == recentDeletedID }), "Card matching active <90d tombstone must stay deleted")
+
+        // 20-day streak spanning compacted dailyReviewCounts (days 15..19) + detailed reviewLogs (days 0..14)
+        var streakLogs: [ReviewLogEntry] = []
+        let todayStudy = SpacedRepetition.studyDayStart(for: now, calendar: cal)
+        for dayOffset in 0...19 {
+            let ts = cal.date(byAdding: .day, value: -dayOffset, to: todayStudy)!.addingTimeInterval(3600)
+            streakLogs.append(ReviewLogEntry(cardId: keptCardID, timestamp: ts, grade: .good, mode: .flashcard))
+            if dayOffset == 16 {
+                // Extra review on day 16 to verify count == 2 after compaction
+                streakLogs.append(ReviewLogEntry(cardId: keptCardID, timestamp: ts.addingTimeInterval(120), grade: .easy, mode: .flashcard))
+            }
+        }
+        let day16Key = SpacedRepetition.studyDayKey(for: cal.date(byAdding: .day, value: -16, to: todayStudy)!.addingTimeInterval(3600), calendar: cal)
+        let uncompactedPayload = SyncPayload(cards: [], deletedCards: [], reviewLogs: streakLogs, dailyReviewCounts: [:], settings: nil, serverTimestamp: now)
+        _ = compStore.mergeSyncPayload(uncompactedPayload, persistAfter: false, now: now)
+
+        assertEqual(compStore.reviewLogs.count, 15, "Days 0..14 must stay as detailed reviewLogs")
+        assertEqual(compStore.dailyReviewCounts[day16Key], 2, "Day 16 must compact to count 2")
+        assertEqual(compStore.dailyReviewCounts.count, 5, "Days 15..19 must compact into 5 dailyReviewCounts entries")
+        assertEqual(compStore.currentStreakDays(now: now), 20, "20-day streak must span dailyReviewCounts + reviewLogs")
+
+        // Idempotent merge: re-merging the uncompacted payload must NOT double-count day 16
+        _ = compStore.mergeSyncPayload(uncompactedPayload, persistAfter: false, now: now)
+        assertEqual(compStore.dailyReviewCounts[day16Key], 2, "Re-merging uncompacted logs must stay idempotent (no double count)")
+        assertEqual(compStore.reviewLogs.count, 15, "Re-merging uncompacted logs must keep 15 detailed logs")
+
+        // Mobile JavaScriptCore check for deletedCards, legacy migration, compaction & streakDays
+        let mobileURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("mobile-web/index.html")
+        let mobileHTML = try! String(contentsOf: mobileURL, encoding: .utf8)
+        let startTag = "<script>"
+        let endTag = "</script>"
+        let sRange = mobileHTML.range(of: startTag, options: .backwards)!
+        let eRange = mobileHTML.range(of: endTag, options: .backwards)!
+        let mJS = String(mobileHTML[sRange.upperBound..<eRange.lowerBound])
+
+        let mCtx = JSContext()!
+        var mError: String?
+        mCtx.exceptionHandler = { _, exc in mError = exc?.toString() ?? "Unknown JS exception" }
+        _ = mCtx.evaluateScript("""
+        var globalThis = this;
+        globalThis.localStorage = { getItem: function() { return null; }, setItem: function() {}, removeItem: function() {} };
+        globalThis.setTimeout = function() { return 0; };
+        globalThis.clearTimeout = function() {};
+        globalThis.__els = {};
+        globalThis.document = {
+          getElementById: function(id) {
+            if (!globalThis.__els[id]) {
+              globalThis.__els[id] = { innerHTML: "", value: "", style: {}, focus: function() {}, classList: { add: function(){}, remove: function(){} } };
+            }
+            return globalThis.__els[id];
+          },
+          createElement: function() { return { style: {}, remove: function() {}, setAttribute: function() {} }; },
+          documentElement: { appendChild: function() {} },
+          addEventListener: function() {},
+          hidden: false
+        };
+        globalThis.window = globalThis;
+        globalThis.location = { href: "" };
+        globalThis.addEventListener = function() {};
+        globalThis.speechSynthesis = { cancel: function() {}, speak: function() {} };
+        """)
+
+        let oldMs = Int64(oldDeletedAt.timeIntervalSince1970 * 1000)
+        let recentMs = Int64(legacyServerTs.timeIntervalSince1970 * 1000)
+        var jsLogsArr: [String] = []
+        for dayOffset in 0...19 {
+            let ts = cal.date(byAdding: .day, value: -dayOffset, to: todayStudy)!.addingTimeInterval(3600)
+            jsLogsArr.append("{\"id\":\"L\(dayOffset)\",\"cardId\":\"C1\",\"timestamp\":\"\(isoFmt.string(from: ts))\",\"grade\":3,\"mode\":\"flashcard\"}")
+        }
+        let bootPayloadJS = """
+        window.__SLOVO_INITIAL_PAYLOAD__ = {
+          cards: [
+            { id: "C1", term: "keep", translationUA: "залишити", language: "en", createdAt: "\(isoFmt.string(from: legacyServerTs))", updatedAt: "\(isoFmt.string(from: legacyServerTs))" },
+            { id: "C2", term: "deleteMe", translationUA: "видалити", language: "en", createdAt: "\(isoFmt.string(from: legacyServerTs))", updatedAt: "\(isoFmt.string(from: legacyServerTs))" }
+          ],
+          deletedCards: [
+            { id: "OLD", deletedAt: "\(isoFmt.string(from: Date(timeIntervalSince1970: Double(oldMs) / 1000)))" }
+          ],
+          deletedCardIDs: ["LEG"],
+          reviewLogs: [\(jsLogsArr.joined(separator: ","))],
+          dailyReviewCounts: {},
+          serverTimestamp: "\(isoFmt.string(from: Date(timeIntervalSince1970: Double(recentMs) / 1000)))"
+        };
+        """
+        _ = mCtx.evaluateScript(bootPayloadJS)
+        _ = mCtx.evaluateScript(mJS)
+        assertTrue(mError == nil, "Mobile compaction JS boot failed: \(mError ?? "")")
+
+        let mAudit = #"""
+        (function() {
+          var errors = [];
+          window.deleteCardById("C2");
+          var exported = JSON.parse(window.__exportPayloadJSON());
+          if ("deletedCardIDs" in exported) errors.push("Export must omit deletedCardIDs");
+          var ids = (exported.deletedCards || []).map(function(r) { return r.id; });
+          if (ids.indexOf("OLD") !== -1) errors.push("Old >90d tombstone must be pruned");
+          if (ids.indexOf("LEG") === -1) errors.push("Legacy deletedCardIDs must migrate into deletedCards");
+          if (ids.indexOf("C2") === -1) errors.push("deleteCardById must add { id, deletedAt } tombstone");
+          if ((exported.reviewLogs || []).length !== 15) errors.push("Expected 15 kept reviewLogs, got " + (exported.reviewLogs || []).length);
+          if (Object.keys(exported.dailyReviewCounts || {}).length !== 5) errors.push("Expected 5 compacted dailyReviewCounts, got " + Object.keys(exported.dailyReviewCounts || {}).length);
+          window.switchTab("dict");
+          var dictHTML = document.getElementById("app").innerHTML;
+          if (!dictHTML.includes('>20</div><div class="stat-lbl">Серія</div>')) errors.push("Dictionary stats must show 20-day streak across dailyReviewCounts + reviewLogs");
+          return JSON.stringify(errors);
+        })();
+        """#
+        let mAuditOut = mCtx.evaluateScript(mAudit)?.toString() ?? "[]"
+        assertTrue(mError == nil, "Mobile compaction audit error: \(mError ?? "")")
+        assertEqual(mAuditOut, "[]", "Mobile compaction audit failed: \(mAuditOut)")
+
+        print("✓ Timestamped tombstones (90d TTL, legacy migration) & reviewLogs compaction (14d) tests passed")
     }
 
     print("ALL TESTS PASSED")

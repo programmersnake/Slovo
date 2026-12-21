@@ -62,8 +62,9 @@ function normalizePayload(raw) {
   if (Array.isArray(raw)) {
     return {
       cards: raw,
-      deletedCardIDs: [],
+      deletedCards: [],
       reviewLogs: [],
+      dailyReviewCounts: {},
       settings: null,
       serverTimestamp: new Date().toISOString()
     };
@@ -71,19 +72,27 @@ function normalizePayload(raw) {
   if (!raw || typeof raw !== "object") {
     return {
       cards: [],
-      deletedCardIDs: [],
+      deletedCards: [],
       reviewLogs: [],
+      dailyReviewCounts: {},
       settings: null,
       serverTimestamp: new Date().toISOString()
     };
   }
-  return {
+  const out = {
     cards: Array.isArray(raw.cards) ? raw.cards : [],
-    deletedCardIDs: Array.isArray(raw.deletedCardIDs) ? raw.deletedCardIDs : [],
+    deletedCards: Array.isArray(raw.deletedCards) ? raw.deletedCards : [],
     reviewLogs: Array.isArray(raw.reviewLogs) ? raw.reviewLogs : [],
+    dailyReviewCounts: (raw.dailyReviewCounts && typeof raw.dailyReviewCounts === "object" && !Array.isArray(raw.dailyReviewCounts))
+      ? raw.dailyReviewCounts
+      : {},
     settings: raw.settings && typeof raw.settings === "object" ? raw.settings : null,
     serverTimestamp: typeof raw.serverTimestamp === "string" ? raw.serverTimestamp : new Date().toISOString()
   };
+  if (Array.isArray(raw.deletedCardIDs) && raw.deletedCardIDs.length > 0) {
+    out.deletedCardIDs = raw.deletedCardIDs;
+  }
+  return out;
 }
 
 function parseQuery(urlString) {

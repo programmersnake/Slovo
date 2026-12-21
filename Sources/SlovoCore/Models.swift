@@ -575,33 +575,101 @@ public struct WordCard: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+public struct DeletedCardRecord: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public var id: UUID
+    public var deletedAt: Date
+
+    public init(id: UUID, deletedAt: Date = Date()) {
+        self.id = id
+        self.deletedAt = deletedAt
+    }
+}
+
 public struct SyncPayload: Codable, Equatable, Sendable {
     public var cards: [WordCard]
-    public var deletedCardIDs: [UUID]
+    public var deletedCards: [DeletedCardRecord]
     public var reviewLogs: [ReviewLogEntry]
+    public var dailyReviewCounts: [String: Int]
     public var settings: AppSettings?
     public var serverTimestamp: Date
 
+    public var deletedCardIDs: [UUID] {
+        deletedCards.map(\.id)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case cards
+        case deletedCards
+        case deletedCardIDs
+        case reviewLogs
+        case dailyReviewCounts
+        case settings
+        case serverTimestamp
+    }
+
     public init(
         cards: [WordCard],
-        deletedCardIDs: [UUID],
+        deletedCards: [DeletedCardRecord] = [],
+        deletedCardIDs: [UUID] = [],
         reviewLogs: [ReviewLogEntry],
+        dailyReviewCounts: [String: Int] = [:],
         settings: AppSettings? = nil,
         serverTimestamp: Date = Date()
     ) {
         self.cards = cards
-        self.deletedCardIDs = deletedCardIDs
+        var mergedDeleted: [UUID: Date] = [:]
+        for record in deletedCards {
+            if let existing = mergedDeleted[record.id] {
+                if record.deletedAt > existing {
+                    mergedDeleted[record.id] = record.deletedAt
+                }
+            } else {
+                mergedDeleted[record.id] = record.deletedAt
+            }
+        }
+        for id in deletedCardIDs where mergedDeleted[id] == nil {
+            mergedDeleted[id] = serverTimestamp
+        }
+        self.deletedCards = mergedDeleted
+            .map { DeletedCardRecord(id: $0.key, deletedAt: $0.value) }
+            .sorted { lhs, rhs in
+                if lhs.deletedAt != rhs.deletedAt { return lhs.deletedAt > rhs.deletedAt }
+                return lhs.id.uuidString < rhs.id.uuidString
+            }
         self.reviewLogs = reviewLogs
+        self.dailyReviewCounts = dailyReviewCounts.filter { $0.value > 0 }
         self.settings = settings
         self.serverTimestamp = serverTimestamp
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.cards = try container.decodeIfPresent([WordCard].self, forKey: .cards) ?? []
-        self.deletedCardIDs = try container.decodeIfPresent([UUID].self, forKey: .deletedCardIDs) ?? []
-        self.reviewLogs = try container.decodeIfPresent([ReviewLogEntry].self, forKey: .reviewLogs) ?? []
-        self.settings = try container.decodeIfPresent(AppSettings.self, forKey: .settings)
-        self.serverTimestamp = try container.decodeIfPresent(Date.self, forKey: .serverTimestamp) ?? Date()
+        let serverTimestamp = try container.decodeIfPresent(Date.self, forKey: .serverTimestamp) ?? Date()
+        let cards = try container.decodeIfPresent([WordCard].self, forKey: .cards) ?? []
+        let deletedRecords = try container.decodeIfPresent([DeletedCardRecord].self, forKey: .deletedCards) ?? []
+        let legacyIDs = try container.decodeIfPresent([UUID].self, forKey: .deletedCardIDs) ?? []
+        let reviewLogs = try container.decodeIfPresent([ReviewLogEntry].self, forKey: .reviewLogs) ?? []
+        let dailyCounts = try container.decodeIfPresent([String: Int].self, forKey: .dailyReviewCounts) ?? [:]
+        let settings = try container.decodeIfPresent(AppSettings.self, forKey: .settings)
+
+        self.init(
+            cards: cards,
+            deletedCards: deletedRecords,
+            deletedCardIDs: legacyIDs,
+            reviewLogs: reviewLogs,
+            dailyReviewCounts: dailyCounts,
+            settings: settings,
+            serverTimestamp: serverTimestamp
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(cards, forKey: .cards)
+        try container.encode(deletedCards, forKey: .deletedCards)
+        try container.encode(reviewLogs, forKey: .reviewLogs)
+        try container.encode(dailyReviewCounts.filter { $0.value > 0 }, forKey: .dailyReviewCounts)
+        try container.encodeIfPresent(settings, forKey: .settings)
+        try container.encode(serverTimestamp, forKey: .serverTimestamp)
     }
 }

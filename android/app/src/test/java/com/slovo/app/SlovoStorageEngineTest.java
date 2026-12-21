@@ -3,7 +3,12 @@ package com.slovo.app;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +22,7 @@ public final class SlovoStorageEngineTest {
         testStorageTagsNfcAndRollingBackups();
         testJsonMergeAndLegacyArray();
         testDuplicateWordDeduplication();
+        testTombstoneTtlAndReviewLogCompaction();
         testAnkiTsvRoundTrip();
         System.out.println("ALL ANDROID JAVA TESTS PASSED");
     }
@@ -186,6 +192,72 @@ public final class SlovoStorageEngineTest {
         } finally {
             deleteRecursive(dir1);
             deleteRecursive(dir2);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void testTombstoneTtlAndReviewLogCompaction() throws Exception {
+        File dir = Files.createTempDirectory("slovo-android-test-compact-").toFile();
+        try {
+            SlovoStorageEngine engine = new SlovoStorageEngine(dir);
+            Instant now = Instant.now();
+            ZoneId zone = ZoneId.systemDefault();
+            LocalDate todayStudy = SlovoStorageEngine.studyDateForInstant(now, zone);
+            Instant oldDeletedAt = now.minus(95, ChronoUnit.DAYS);
+            Instant recentDeletedAt = now.minus(5, ChronoUnit.DAYS);
+            Instant oldLog1 = todayStudy.minusDays(16).atTime(12, 0).atZone(zone).toInstant();
+            Instant oldLog2 = oldLog1.plusSeconds(120);
+            Instant recentLog = todayStudy.minusDays(2).atTime(12, 0).atZone(zone).toInstant();
+            String oldDayKey = todayStudy.minusDays(16).format(DateTimeFormatter.ISO_LOCAL_DATE);
+
+            String raw = "{"
+                    + "\"cards\":["
+                    + "{\"id\":\"KEEP\",\"term\":\"bonjour\",\"translationUA\":\"привіт\",\"language\":\"fr\",\"createdAt\":\"" + recentDeletedAt + "\",\"updatedAt\":\"" + recentDeletedAt + "\"},"
+                    + "{\"id\":\"DEL_RECENT\",\"term\":\"ancien\",\"translationUA\":\"старе\",\"language\":\"fr\",\"createdAt\":\"" + recentDeletedAt + "\",\"updatedAt\":\"" + recentDeletedAt + "\"},"
+                    + "{\"id\":\"DEL_EXPIRED\",\"term\":\"ressuscite\",\"translationUA\":\"відновлене\",\"language\":\"fr\",\"createdAt\":\"" + recentDeletedAt + "\",\"updatedAt\":\"" + recentDeletedAt + "\"}"
+                    + "],"
+                    + "\"deletedCards\":["
+                    + "{\"id\":\"DEL_EXPIRED\",\"deletedAt\":\"" + oldDeletedAt + "\"}"
+                    + "],"
+                    + "\"deletedCardIDs\":[\"DEL_RECENT\"],"
+                    + "\"reviewLogs\":["
+                    + "{\"id\":\"L1\",\"cardId\":\"KEEP\",\"timestamp\":\"" + oldLog1 + "\",\"grade\":3,\"mode\":\"flashcard\"},"
+                    + "{\"id\":\"L2\",\"cardId\":\"KEEP\",\"timestamp\":\"" + oldLog2 + "\",\"grade\":4,\"mode\":\"flashcard\"},"
+                    + "{\"id\":\"L3\",\"cardId\":\"KEEP\",\"timestamp\":\"" + recentLog + "\",\"grade\":3,\"mode\":\"flashcard\"}"
+                    + "],"
+                    + "\"serverTimestamp\":\"" + recentDeletedAt + "\""
+                    + "}";
+
+            assertTrue(engine.saveFromUiJson(raw), "Saving legacy+new payload must succeed");
+            String persistedRaw = engine.readDatabaseJson();
+            assertTrue(!persistedRaw.contains("\"deletedCardIDs\""), "Serialized JSON must never emit legacy deletedCardIDs");
+            Map<String, Object> parsed = (Map<String, Object>) SlovoJson.parse(persistedRaw);
+            List<Object> cards = (List<Object>) parsed.get("cards");
+            assertEqual(2, cards.size(), "KEEP and DEL_EXPIRED (>90d TTL) remain; DEL_RECENT filtered out");
+
+            List<Object> deletedCards = (List<Object>) parsed.get("deletedCards");
+            assertEqual(1, deletedCards.size(), "Only active <90d tombstone DEL_RECENT must remain");
+            Map<String, Object> rec = (Map<String, Object>) deletedCards.get(0);
+            assertEqual("DEL_RECENT", rec.get("id"), "Legacy deletedCardIDs entry must migrate into deletedCards");
+
+            List<Object> logs = (List<Object>) parsed.get("reviewLogs");
+            assertEqual(1, logs.size(), "Only reviewLog within 14 study days must remain");
+            Map<String, Object> daily = (Map<String, Object>) parsed.get("dailyReviewCounts");
+            assertEqual(2, ((Number) daily.get(oldDayKey)).intValue(), "Two logs from day -16 must compact to 2");
+
+            // Idempotent re-import of uncompacted logs must NOT double-count
+            String reimport = "{"
+                    + "\"cards\":[],"
+                    + "\"reviewLogs\":["
+                    + "{\"id\":\"L1\",\"cardId\":\"KEEP\",\"timestamp\":\"" + oldLog1 + "\",\"grade\":3,\"mode\":\"flashcard\"},"
+                    + "{\"id\":\"L2\",\"cardId\":\"KEEP\",\"timestamp\":\"" + oldLog2 + "\",\"grade\":4,\"mode\":\"flashcard\"}"
+                    + "]}";
+            SlovoStorageEngine.ImportResult merged = engine.importContent(reimport, "words.json");
+            Map<String, Object> mergedDaily = (Map<String, Object>) merged.mergedPayload.get("dailyReviewCounts");
+            assertEqual(2, ((Number) mergedDaily.get(oldDayKey)).intValue(), "Re-importing uncompacted logs must be idempotent");
+            System.out.println("✓ Tombstone TTL, legacy migration & reviewLogs compaction passed");
+        } finally {
+            deleteRecursive(dir);
         }
     }
 

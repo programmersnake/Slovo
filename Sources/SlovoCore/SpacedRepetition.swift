@@ -15,6 +15,15 @@ public enum SpacedRepetition {
             ?? anchorDay.addingTimeInterval(TimeInterval(rolloverHour * 3600))
     }
 
+    public static func studyDayKey(for date: Date, calendar: Calendar = .current) -> String {
+        let studyDay = studyDayStart(for: date, calendar: calendar)
+        let comps = calendar.dateComponents([.year, .month, .day], from: studyDay)
+        let y = comps.year ?? 2026
+        let m = comps.month ?? 1
+        let d = comps.day ?? 1
+        return String(format: "%04d-%02d-%02d", y, m, d)
+    }
+
     public static func nextStudyDayDueDate(from now: Date, intervalDays: Double, calendar: Calendar = .current) -> Date {
         let base = studyDayStart(for: now, calendar: calendar)
         let wholeDays = max(1, Int(intervalDays.rounded()))

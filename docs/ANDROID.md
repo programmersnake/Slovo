@@ -28,7 +28,7 @@ When running inside Android, `mobile-web/index.html` detects `window.SlovoAndroi
 
 In the **Dictionary** tab on Android, three toolbar actions are rendered:
 
-- **Import** — opens the system document picker for `words.json`, `.tsv`, or `;`-delimited `.csv`. JSON imports perform a **non-destructive LWW merge** using `updatedAt` and `deletedCardIDs`, so newer cards added on Android are preserved.
+- **Import** — opens the system document picker for `words.json`, `.tsv`, or `;`-delimited `.csv`. JSON imports perform a **non-destructive LWW merge** using `updatedAt`, timestamped `deletedCards` (90-day TTL, max 500; reads legacy `deletedCardIDs`), and compacted `dailyReviewCounts` (14-day detailed `reviewLogs` retention), so newer cards added on Android are preserved.
 - **JSON** — exports `words.json` with full SM-2 progress and `settings: null` (safe to re-import on macOS without overwriting Mac settings).
 - **Anki .tsv** — exports Anki-compatible tab-separated notes with `[EN: ...]` hints and column-5 tags.
 

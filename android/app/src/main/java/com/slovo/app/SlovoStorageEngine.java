@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -34,6 +35,9 @@ public final class SlovoStorageEngine {
     public static final String DB_FILENAME = "words.json";
     public static final String BACKUPS_DIR = "backups";
     public static final int MAX_DAILY_BACKUPS = 5;
+    public static final int TOMBSTONE_RETENTION_DAYS = 90;
+    public static final int MAX_TOMBSTONES = 500;
+    public static final int REVIEW_LOG_RETENTION_DAYS = 14;
     private static final int STUDY_DAY_ROLLOVER_HOUR = 4;
 
     private static final Pattern BACKUP_FILE_PATTERN = Pattern.compile("^words_\\d{4}-\\d{2}-\\d{2}\\.json$");
@@ -160,17 +164,19 @@ public final class SlovoStorageEngine {
     }
 
     public synchronized ImportResult importJson(String rawJson) {
+        Instant now = Instant.now();
+        ZoneId zone = ZoneId.systemDefault();
         Map<String, Object> local = loadCurrentPayload();
         Map<String, Object> incoming = parsePayloadOrEmpty(rawJson);
 
-        Set<String> deletedSet = new LinkedHashSet<>();
-        for (Object id : asList(local.get("deletedCardIDs"))) {
-            String s = asString(id, "").trim();
-            if (!s.isEmpty()) deletedSet.add(s);
-        }
-        for (Object id : asList(incoming.get("deletedCardIDs"))) {
-            String s = asString(id, "").trim();
-            if (!s.isEmpty()) deletedSet.add(s);
+        Map<String, Instant> mergedTombstones = mergeTombstoneMaps(
+                extractDeletedCardsMap(local, parseInstantSafe(asString(local.get("serverTimestamp"), now.toString()))),
+                extractDeletedCardsMap(incoming, parseInstantSafe(asString(incoming.get("serverTimestamp"), now.toString())))
+        );
+        List<Map<String, Object>> prunedDeletedCards = pruneAndFormatDeletedCards(mergedTombstones, now);
+        Set<String> activeDeletedIds = new LinkedHashSet<>();
+        for (Map<String, Object> rec : prunedDeletedCards) {
+            activeDeletedIds.add(asString(rec.get("id"), ""));
         }
 
         Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
@@ -179,7 +185,7 @@ public final class SlovoStorageEngine {
             Map<String, Object> card = normalizeCard(asMap(item));
             if (card == null) continue;
             String id = asString(card.get("id"), "");
-            if (!deletedSet.contains(id)) {
+            if (!activeDeletedIds.contains(id)) {
                 byId.put(id, card);
                 termKeyToId.put(duplicateKey(asString(card.get("term"), ""), asString(card.get("language"), "fr")), id);
             }
@@ -190,7 +196,7 @@ public final class SlovoStorageEngine {
             Map<String, Object> remote = normalizeCard(asMap(item));
             if (remote == null) continue;
             String id = asString(remote.get("id"), "");
-            if (deletedSet.contains(id)) continue;
+            if (activeDeletedIds.contains(id)) continue;
 
             String termKey = duplicateKey(asString(remote.get("term"), ""), asString(remote.get("language"), "fr"));
             Map<String, Object> existing = byId.get(id);
@@ -237,17 +243,22 @@ public final class SlovoStorageEngine {
                 if (!id.isEmpty()) logsById.put(id, log);
             }
         }
-        List<Map<String, Object>> mergedLogs = new ArrayList<>(logsById.values());
-        mergedLogs.sort(Comparator.comparing(a -> parseInstantSafe(asString(a.get("timestamp"), ""))));
+        List<Map<String, Object>> combinedLogs = new ArrayList<>(logsById.values());
+        Map<String, Integer> mergedDailyCounts = mergeDailyCounts(
+                extractDailyCounts(local.get("dailyReviewCounts")),
+                extractDailyCounts(incoming.get("dailyReviewCounts"))
+        );
+        CompactedHistory compacted = compactReviewHistory(combinedLogs, mergedDailyCounts, now, zone);
 
         Map<String, Object> merged = new LinkedHashMap<>();
         merged.put("cards", mergedCards);
-        merged.put("deletedCardIDs", new ArrayList<>(deletedSet));
-        merged.put("reviewLogs", mergedLogs);
+        merged.put("deletedCards", prunedDeletedCards);
+        merged.put("reviewLogs", compacted.reviewLogs);
+        merged.put("dailyReviewCounts", compacted.dailyReviewCounts);
         merged.put("settings", null);
-        merged.put("serverTimestamp", Instant.now().toString());
+        merged.put("serverTimestamp", now.toString());
 
-        persistAtomic(merged, LocalDateTime.now());
+        persistAtomic(merged, LocalDateTime.ofInstant(now, zone));
         return new ImportResult(changedCount, merged);
     }
 
@@ -327,17 +338,27 @@ public final class SlovoStorageEngine {
             addedCount++;
         }
 
+        Instant now = Instant.now();
+        ZoneId zone = ZoneId.systemDefault();
         Map<String, Object> merged = new LinkedHashMap<>();
         merged.put("cards", cards);
-        merged.put("deletedCardIDs", asList(local.get("deletedCardIDs")));
+        merged.put("deletedCards", asList(local.get("deletedCards")));
         merged.put("reviewLogs", asList(local.get("reviewLogs")));
+        merged.put("dailyReviewCounts", extractDailyCounts(local.get("dailyReviewCounts")));
         merged.put("settings", null);
-        merged.put("serverTimestamp", Instant.now().toString());
+        merged.put("serverTimestamp", now.toString());
 
         if (addedCount > 0) {
-            persistAtomic(merged, LocalDateTime.now());
+            persistAtomic(merged, LocalDateTime.ofInstant(now, zone));
         }
         return new ImportResult(addedCount, merged);
+    }
+
+    public static LocalDate studyDateForInstant(Instant instant, ZoneId zone) {
+        LocalDateTime dateTime = LocalDateTime.ofInstant(instant, zone);
+        return dateTime.getHour() < STUDY_DAY_ROLLOVER_HOUR
+                ? dateTime.toLocalDate().minusDays(1)
+                : dateTime.toLocalDate();
     }
 
     public static String backupFilenameFor(LocalDateTime dateTime) {
@@ -456,19 +477,47 @@ public final class SlovoStorageEngine {
         if (obj == null) {
             throw new IllegalArgumentException("Очікувався JSON-об'єкт або масив карток");
         }
+        Instant now = Instant.now();
+        ZoneId zone = ZoneId.systemDefault();
+        String serverTsRaw = asString(obj.get("serverTimestamp"), now.toString());
+        Instant serverTimestamp = parseInstantSafe(serverTsRaw);
+        if (serverTimestamp.equals(Instant.EPOCH)) {
+            serverTimestamp = now;
+        }
+
+        Map<String, Instant> tombstones = extractDeletedCardsMap(obj, serverTimestamp);
+        List<Map<String, Object>> prunedDeletedCards = pruneAndFormatDeletedCards(tombstones, now);
+        Set<String> activeDeletedIds = new LinkedHashSet<>();
+        for (Map<String, Object> rec : prunedDeletedCards) {
+            activeDeletedIds.add(asString(rec.get("id"), ""));
+        }
+
         List<Map<String, Object>> normalizedCards = new ArrayList<>();
         Set<String> seenKeys = new HashSet<>();
         for (Object item : asList(obj.get("cards"))) {
             Map<String, Object> c = normalizeCard(asMap(item));
-            if (c != null && seenKeys.add(duplicateKey(asString(c.get("term"), ""), asString(c.get("language"), "fr")))) {
+            if (c == null) continue;
+            String id = asString(c.get("id"), "");
+            if (activeDeletedIds.contains(id)) continue;
+            if (seenKeys.add(duplicateKey(asString(c.get("term"), ""), asString(c.get("language"), "fr")))) {
                 normalizedCards.add(c);
             }
         }
+
+        List<Map<String, Object>> rawLogs = new ArrayList<>();
+        for (Object item : asList(obj.get("reviewLogs"))) {
+            Map<String, Object> log = asMap(item);
+            if (log != null) rawLogs.add(log);
+        }
+        Map<String, Integer> rawDailyCounts = extractDailyCounts(obj.get("dailyReviewCounts"));
+        CompactedHistory compacted = compactReviewHistory(rawLogs, rawDailyCounts, now, zone);
+
         result.put("cards", normalizedCards);
-        result.put("deletedCardIDs", new ArrayList<>(asList(obj.get("deletedCardIDs"))));
-        result.put("reviewLogs", new ArrayList<>(asList(obj.get("reviewLogs"))));
+        result.put("deletedCards", prunedDeletedCards);
+        result.put("reviewLogs", compacted.reviewLogs);
+        result.put("dailyReviewCounts", compacted.dailyReviewCounts);
         result.put("settings", null);
-        result.put("serverTimestamp", asString(obj.get("serverTimestamp"), Instant.now().toString()));
+        result.put("serverTimestamp", serverTimestamp.toString());
         return result;
     }
 
@@ -530,11 +579,131 @@ public final class SlovoStorageEngine {
         return card;
     }
 
+    private static final class CompactedHistory {
+        final List<Map<String, Object>> reviewLogs;
+        final Map<String, Integer> dailyReviewCounts;
+
+        CompactedHistory(List<Map<String, Object>> reviewLogs, Map<String, Integer> dailyReviewCounts) {
+            this.reviewLogs = reviewLogs;
+            this.dailyReviewCounts = dailyReviewCounts;
+        }
+    }
+
+    private static Map<String, Instant> extractDeletedCardsMap(Map<String, Object> obj, Instant fallbackTimestamp) {
+        Map<String, Instant> out = new LinkedHashMap<>();
+        if (obj == null) return out;
+        for (Object item : asList(obj.get("deletedCards"))) {
+            Map<String, Object> rec = asMap(item);
+            if (rec == null) continue;
+            String id = asString(rec.get("id"), "").trim();
+            if (id.isEmpty()) continue;
+            Instant deletedAt = parseInstantSafe(asString(rec.get("deletedAt"), ""));
+            if (deletedAt.equals(Instant.EPOCH)) deletedAt = fallbackTimestamp;
+            Instant existing = out.get(id);
+            if (existing == null || deletedAt.isAfter(existing)) {
+                out.put(id, deletedAt);
+            }
+        }
+        for (Object item : asList(obj.get("deletedCardIDs"))) {
+            String id = asString(item, "").trim();
+            if (id.isEmpty() || out.containsKey(id)) continue;
+            out.put(id, fallbackTimestamp);
+        }
+        return out;
+    }
+
+    private static Map<String, Instant> mergeTombstoneMaps(Map<String, Instant> a, Map<String, Instant> b) {
+        Map<String, Instant> out = new LinkedHashMap<>(a);
+        for (Map.Entry<String, Instant> entry : b.entrySet()) {
+            Instant existing = out.get(entry.getKey());
+            if (existing == null || entry.getValue().isAfter(existing)) {
+                out.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return out;
+    }
+
+    private static List<Map<String, Object>> pruneAndFormatDeletedCards(Map<String, Instant> tombstones, Instant now) {
+        Instant cutoff = now.minusSeconds((long) TOMBSTONE_RETENTION_DAYS * 86_400L);
+        List<Map.Entry<String, Instant>> active = new ArrayList<>();
+        for (Map.Entry<String, Instant> entry : tombstones.entrySet()) {
+            if (!entry.getValue().isBefore(cutoff)) {
+                active.add(entry);
+            }
+        }
+        active.sort((x, y) -> {
+            int cmp = y.getValue().compareTo(x.getValue());
+            if (cmp != 0) return cmp;
+            return x.getKey().compareTo(y.getKey());
+        });
+        if (active.size() > MAX_TOMBSTONES) {
+            active = active.subList(0, MAX_TOMBSTONES);
+        }
+        List<Map<String, Object>> formatted = new ArrayList<>(active.size());
+        for (Map.Entry<String, Instant> entry : active) {
+            Map<String, Object> rec = new LinkedHashMap<>();
+            rec.put("id", entry.getKey());
+            rec.put("deletedAt", entry.getValue().toString());
+            formatted.add(rec);
+        }
+        return formatted;
+    }
+
+    private static Map<String, Integer> extractDailyCounts(Object raw) {
+        Map<String, Integer> out = new TreeMap<>();
+        Map<String, Object> map = asMap(raw);
+        if (map == null) return out;
+        for (Map.Entry<String, Object> entry : map.entrySet()) {
+            String key = entry.getKey() == null ? "" : entry.getKey().trim();
+            int count = asInt(entry.getValue(), 0);
+            if (!key.isEmpty() && count > 0) {
+                out.put(key, count);
+            }
+        }
+        return out;
+    }
+
+    private static Map<String, Integer> mergeDailyCounts(Map<String, Integer> a, Map<String, Integer> b) {
+        Map<String, Integer> out = new TreeMap<>(a);
+        for (Map.Entry<String, Integer> entry : b.entrySet()) {
+            if (entry.getValue() > 0) {
+                out.merge(entry.getKey(), entry.getValue(), Math::max);
+            }
+        }
+        return out;
+    }
+
+    private static CompactedHistory compactReviewHistory(
+            List<Map<String, Object>> logs,
+            Map<String, Integer> existingDailyCounts,
+            Instant now,
+            ZoneId zone
+    ) {
+        LocalDate cutoffDay = studyDateForInstant(now, zone).minusDays(REVIEW_LOG_RETENTION_DAYS);
+        Map<String, Integer> oldCounts = new TreeMap<>();
+        List<Map<String, Object>> keptLogs = new ArrayList<>();
+        for (Map<String, Object> log : logs) {
+            Instant ts = parseInstantSafe(asString(log.get("timestamp"), ""));
+            if (ts.equals(Instant.EPOCH)) continue;
+            LocalDate studyDay = studyDateForInstant(ts, zone);
+            if (studyDay.isBefore(cutoffDay)) {
+                String dayKey = studyDay.format(DateTimeFormatter.ISO_LOCAL_DATE);
+                oldCounts.merge(dayKey, 1, Integer::sum);
+            } else {
+                keptLogs.add(log);
+            }
+        }
+        keptLogs.sort(Comparator.comparing(a -> parseInstantSafe(asString(a.get("timestamp"), ""))));
+        Map<String, Integer> mergedDaily = mergeDailyCounts(existingDailyCounts, oldCounts);
+        return new CompactedHistory(keptLogs, mergedDaily);
+    }
+
     private static Map<String, Object> emptyPayload() {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("cards", new ArrayList<>());
-        map.put("deletedCardIDs", new ArrayList<>());
+        map.put("deletedCards", new ArrayList<>());
         map.put("reviewLogs", new ArrayList<>());
+        map.put("dailyReviewCounts", new TreeMap<String, Integer>());
         map.put("settings", null);
         map.put("serverTimestamp", Instant.now().toString());
         return map;
