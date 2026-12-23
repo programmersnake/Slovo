@@ -789,11 +789,13 @@ func runAllTests() async {
         _ = aCtx.evaluateScript(domAuditScript)
         let mockAndroidBridge = #"""
         globalThis.__savedCount = 0;
+        globalThis.__translateCalls = 0;
+        globalThis.__lastTranslateId = 0;
         globalThis.SlovoAndroid = {
           readDatabaseJson: function() { return JSON.stringify({ cards: [], deletedCardIDs: [], reviewLogs: [], settings: null }); },
           saveDatabaseJson: function(s) { globalThis.__savedCount++; return true; },
           speak: function() {},
-          translateAsync: function() {},
+          translateAsync: function(lang, wantsHint, reqId, query) { globalThis.__translateCalls++; globalThis.__lastTranslateId = reqId; },
           requestImportFile: function() {},
           requestExportFile: function() {}
         };
@@ -939,6 +941,33 @@ func runAllTests() async {
           window.retryCurrentSpelling();
           if (document.getElementById("app").innerHTML.includes("Правильна відповідь:")) {
             errors.push("retryCurrentSpelling must unlock input and clear previous result");
+          }
+          // Verify manual on-demand translation + two-step Enter flow (zero auto-sends while typing)
+          globalThis.__translateCalls = 0;
+          window.switchTab("add");
+          var manualAddHTML = document.getElementById("app").innerHTML;
+          if (!manualAddHTML.includes("Перекласти") || manualAddHTML.includes("Автопереклад")) {
+            errors.push("Add tab must label button 'Перекласти' instead of 'Автопереклад'");
+          }
+          var mTermEl = document.getElementById("addTerm");
+          var mUAEl = document.getElementById("addUA");
+          if (mTermEl) mTermEl.value = "chaton";
+          if (mUAEl) mUAEl.value = "";
+          window.onAddTermInput("chaton");
+          window.setAddLang("fr");
+          if (globalThis.__translateCalls !== 0) {
+            errors.push("Typing or switching language must trigger 0 automatic translate calls");
+          }
+          window.onAddTermKeyDown({ key: "Enter", preventDefault: function() {} });
+          if (globalThis.__translateCalls !== 1) {
+            errors.push("First Enter with empty translation must trigger exactly 1 translate call");
+          }
+          window.__onTranslateResult({ id: globalThis.__lastTranslateId, ok: true, translationUA: "кошеня", alternativesUA: [] });
+          if (mUAEl) mUAEl.value = "кошеня";
+          window.onAddTermKeyDown({ key: "Enter", preventDefault: function() {} });
+          var afterTwoEnter = JSON.parse(window.__exportPayloadJSON()).cards;
+          if (!afterTwoEnter.some(function(c) { return c.term === "chaton" && c.translationUA === "кошеня"; })) {
+            errors.push("Second Enter with translation present must save the card");
           }
           return JSON.stringify(errors);
         })();
@@ -1205,6 +1234,172 @@ func runAllTests() async {
         assertEqual(mAuditOut, "[]", "Mobile compaction audit failed: \(mAuditOut)")
 
         print("✓ Timestamped tombstones (90d TTL, legacy migration) & reviewLogs compaction (14d) tests passed")
+    }
+
+    // 12. Security, data-integrity & audit regression tests
+    do {
+        // 12a. Corrupt words.json must NEVER be wiped and must be quarantined (+ backup recovery)
+        let corruptDir = FileManager.default.temporaryDirectory.appendingPathComponent("SlovoTests-Corrupt-\(UUID().uuidString)", isDirectory: true)
+        try! FileManager.default.createDirectory(at: corruptDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: corruptDir) }
+        let corruptURL = corruptDir.appendingPathComponent("words.json")
+        let brokenJSON = "{ broken json!!!"
+        try! Data(brokenJSON.utf8).write(to: corruptURL)
+
+        let corruptStore = WordStore(directoryURL: corruptDir)
+        assertTrue(corruptStore.lastLoadError != nil, "Corrupt words.json must surface lastLoadError")
+        assertEqual(try! String(contentsOf: corruptURL, encoding: .utf8), brokenJSON, "Unrecovered corrupt words.json must NOT be overwritten on launch")
+        let cFiles = try! FileManager.default.contentsOfDirectory(atPath: corruptDir.path)
+        assertTrue(cFiles.contains(where: { $0.hasPrefix("words.corrupt_") }), "Corrupt words.json must be copied to words.corrupt_*.json")
+
+        // Recovery from rolling backup when words.json is corrupt
+        let recDir = FileManager.default.temporaryDirectory.appendingPathComponent("SlovoTests-Recover-\(UUID().uuidString)", isDirectory: true)
+        let recBackups = recDir.appendingPathComponent("backups", isDirectory: true)
+        try! FileManager.default.createDirectory(at: recBackups, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: recDir) }
+        let goodCard = WordCard(term: "sauvé", translationUA: "врятоване", language: .french)
+        let goodPayload = SyncPayload(cards: [goodCard], deletedCards: [], reviewLogs: [], settings: AppSettings())
+        try! SlovoJSON.makeEncoder().encode(goodPayload).write(to: recBackups.appendingPathComponent("words_2026-12-20.json"))
+        try! Data(brokenJSON.utf8).write(to: recDir.appendingPathComponent("words.json"))
+        let recStore = WordStore(directoryURL: recDir)
+        assertEqual(recStore.cards.map(\.id), [goodCard.id], "Corrupt words.json must recover from newest rolling backup")
+
+        // 12b. LossyElement per-card resilient decoding (unknown future language must not drop valid cards)
+        let isoNow = ISO8601DateFormatter().string(from: Date())
+        let futureCardJSON = """
+        {
+          "cards": [
+            { "id": "\(UUID().uuidString)", "term": "dzień dobry", "translationUA": "добрий день", "language": "pl", "createdAt": "\(isoNow)", "updatedAt": "\(isoNow)" },
+            { "id": "\(goodCard.id.uuidString)", "term": "sauvé", "translationUA": "врятоване", "language": "fr", "createdAt": "\(isoNow)", "updatedAt": "\(isoNow)" }
+          ],
+          "deletedCards": [],
+          "reviewLogs": []
+        }
+        """
+        let decodedFuture = try! SlovoJSON.makeDecoder().decode(SyncPayload.self, from: Data(futureCardJSON.utf8))
+        assertEqual(decodedFuture.cards.map(\.id), [goodCard.id], "Unknown language card must be skipped without failing entire SyncPayload")
+
+        // 12c. Pre-save external modification merge (Quick Add / saveDatabase must not wipe external iCloud changes)
+        let syncDir = FileManager.default.temporaryDirectory.appendingPathComponent("SlovoTests-PreSave-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: syncDir) }
+        let macStore = WordStore(directoryURL: syncDir)
+        _ = macStore.addCard(term: "bonjour", translationUA: "привіт", language: .french)
+        let extCard = WordCard(term: "merci", translationUA: "дякую", language: .french, createdAt: Date().addingTimeInterval(2), updatedAt: Date().addingTimeInterval(2))
+        let extPayload = SyncPayload(cards: macStore.cards + [extCard], deletedCards: [], reviewLogs: [], settings: macStore.settings, serverTimestamp: Date().addingTimeInterval(2))
+        let syncWordsURL = syncDir.appendingPathComponent("words.json")
+        try! SlovoJSON.makeEncoder().encode(extPayload).write(to: syncWordsURL)
+        try! FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(10)], ofItemAtPath: syncWordsURL.path)
+        _ = macStore.addCard(term: "au revoir", translationUA: "до побачення", language: .french)
+        assertTrue(macStore.cards.contains(where: { $0.term == "merci" }), "Pre-save merge must keep externally added card")
+        assertTrue(macStore.cards.contains(where: { $0.term == "au revoir" }), "Pre-save merge must also save local card")
+
+        // 12d. Cross-UUID merge must tombstone absorbed UUID so deleted word never resurrects
+        let zombieDir = FileManager.default.temporaryDirectory.appendingPathComponent("SlovoTests-Zombie-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: zombieDir) }
+        let zStore = WordStore(directoryURL: zombieDir)
+        let zLocal = zStore.addCard(term: "bonjour", translationUA: "привіт", language: .french)
+        let absorbedID = UUID()
+        let zRemote = WordCard(id: absorbedID, term: "Bonjour!", translationUA: "добрий день", language: .french, updatedAt: Date().addingTimeInterval(30))
+        _ = zStore.mergeSyncPayload(SyncPayload(cards: [zRemote], deletedCards: [], reviewLogs: []), persistAfter: false)
+        assertTrue(zStore.deletedCards[absorbedID] != nil, "Absorbed cross-UUID must be tombstoned")
+        zStore.deleteCard(id: zLocal.id)
+        _ = zStore.mergeSyncPayload(SyncPayload(cards: [zRemote], deletedCards: [], reviewLogs: []), persistAfter: false)
+        assertEqual(zStore.cards.count, 0, "Deleted cross-UUID card must NOT resurrect on re-merge")
+
+        // 12e. LanguageDetector English prefixes fix (step 2 copy-paste bug)
+        assertEqual(LanguageDetector.detect("the restaurant"), .english, "English prefix 'the ' must classify as English")
+        assertEqual(LanguageDetector.detect("to sabotage"), .english, "English prefix 'to ' must classify as English")
+
+        // 12f. Inline slash variants vs spaced slash phrases
+        assertEqual(SpellingChecker.check(expected: "il/elle a faim", actual: "il", language: .french), .incorrect(expected: "il/elle a faim"), "Inline slash phrase must not accept bare pronoun")
+        assertEqual(SpellingChecker.check(expected: "il/elle a faim", actual: "il a faim", language: .french), .exact, "Inline slash phrase must accept 'il a faim'")
+        assertEqual(SpellingChecker.check(expected: "il/elle a faim", actual: "elle a faim", language: .french), .exact, "Inline slash phrase must accept 'elle a faim'")
+        assertEqual(SpellingChecker.check(expected: "Hello / Hi / Hey", actual: "hi", language: .english), .exact, "Spaced slash variants must still accept single greeting")
+
+        // 12g. TSV import NFC normalization
+        let nfdTsv = "cafe\u{0301}\tкава\t\tfr\tfood\n"
+        let tsvCards = TSVCodec.importSeparatedText(nfdTsv)
+        assertEqual(Array(tsvCards[0].term.utf8), Array("caf\u{00E9}".utf8), "TSV import must normalize NFD to NFC")
+
+        // 12h. Mobile JavaScriptCore regression audit (non-UUID ID, inline slash, empty UA synonym)
+        let rMobileURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("mobile-web/index.html")
+        let rMobileHTML = try! String(contentsOf: rMobileURL, encoding: .utf8)
+        let rsRange = rMobileHTML.range(of: "<script>", options: .backwards)!
+        let reRange = rMobileHTML.range(of: "</script>", options: .backwards)!
+        let rJS = String(rMobileHTML[rsRange.upperBound..<reRange.lowerBound])
+        let rCtx = JSContext()!
+        var rErr: String?
+        rCtx.exceptionHandler = { _, exc in rErr = exc?.toString() ?? "JS error" }
+        _ = rCtx.evaluateScript("""
+        var globalThis = this;
+        globalThis.__els = {};
+        globalThis.localStorage = { getItem: function() { return null; }, setItem: function() {}, removeItem: function() {} };
+        globalThis.setTimeout = function() { return 0; };
+        globalThis.clearTimeout = function() {};
+        globalThis.document = {
+          getElementById: function(id) {
+            if (!globalThis.__els[id]) globalThis.__els[id] = { innerHTML: "", value: "", style: {}, focus: function() {}, classList: { add: function(){}, remove: function(){} } };
+            return globalThis.__els[id];
+          },
+          createElement: function() { return { style: {}, remove: function() {}, setAttribute: function() {} }; },
+          documentElement: { appendChild: function() {} },
+          addEventListener: function() {},
+          hidden: false
+        };
+        globalThis.window = globalThis;
+        globalThis.location = { href: "" };
+        globalThis.addEventListener = function() {};
+        globalThis.speechSynthesis = { cancel: function() {}, speak: function() {} };
+        window.__SLOVO_INITIAL_PAYLOAD__ = {
+          cards: [
+            { id: "card_01", term: "je suis prêt/prête", translationUA: "(f)", tags: ["slash_only"], language: "fr", createdAt: "\(isoNow)", updatedAt: "\(isoNow)" },
+            { id: "card_02", term: "chat", translationUA: "(m)", language: "fr", createdAt: "\(isoNow)", updatedAt: "\(isoNow)" }
+          ],
+          deletedCards: [],
+          reviewLogs: []
+        };
+        """)
+        _ = rCtx.evaluateScript(rJS)
+        let rOut = rCtx.evaluateScript(#"""
+        (function() {
+          var errors = [];
+          window.setTagFilter("slash_only");
+          window.switchTab("games");
+          window.selectGame("spelling");
+          var input = document.getElementById("spellInput");
+          if (input) input.value = "prête";
+          window.onSpellInput("prête");
+          window.checkSpellAnswer();
+          if (!document.getElementById("app").innerHTML.includes("Правильна відповідь:")) {
+            errors.push("Inline slash must reject bare 'prête'");
+          }
+          window.retryCurrentSpelling();
+          if (input) input.value = "chat";
+          window.onSpellInput("chat");
+          window.checkSpellAnswer();
+          if (!document.getElementById("app").innerHTML.includes("Правильна відповідь:")) {
+            errors.push("Empty-normalized translationUA '(f)'/'(m)' must not match unrelated card as synonym");
+          }
+          window.retryCurrentSpelling();
+          if (input) input.value = "je suis prête";
+          window.onSpellInput("je suis prête");
+          window.checkSpellAnswer();
+          if (document.getElementById("app").innerHTML.includes("Правильна відповідь:")) {
+            errors.push("Inline slash must accept full phrase 'je suis prête'");
+          }
+          window.setTagFilter("");
+          window.deleteCardById("card_01");
+          var exp = JSON.parse(window.__exportPayloadJSON());
+          if (exp.cards.length !== 1 || exp.cards[0].id !== "card_02") {
+            errors.push("Non-UUID id 'card_01' must delete cleanly");
+          }
+          return JSON.stringify(errors);
+        })();
+        """#)?.toString() ?? "[]"
+        assertTrue(rErr == nil, "Mobile regression JS error: \(rErr ?? "")")
+        assertEqual(rOut, "[]", "Mobile regression audit failed: \(rOut)")
+
+        print("✓ Security, data-integrity & audit regression tests passed")
     }
 
     print("ALL TESTS PASSED")

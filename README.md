@@ -1,6 +1,6 @@
 # Slovo — Local-First Vocabulary Trainer (macOS, iPhone, Android)
 
-**Slovo** is a zero-dependency, local-first vocabulary app for learning **French (`FR`)** and **English (`EN`)** with automatic Ukrainian translations. All words, SM-2 scheduling intervals, review history, and app settings live in a single portable **`words.json`** file with automatic rolling daily snapshots in **`backups/`** (last 5 active days).
+**Slovo** is a zero-dependency, local-first vocabulary app for learning **French (`FR`)** and **English (`EN`)** with on-demand Ukrainian translations. All words, SM-2 scheduling intervals, review history, and app settings live in a single portable **`words.json`** file with automatic rolling daily snapshots in **`backups/`** (last 5 active days).
 
 No cloud accounts, no subscriptions, no third-party servers, and no API keys stored in the repository.
 

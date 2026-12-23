@@ -4,8 +4,28 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-export TMPDIR=/tmp
-export CLANG_MODULE_CACHE_PATH=/tmp/clang-module-cache
+prepare_private_cache_dir() {
+  local base="${TMPDIR:-}"
+  if [[ -z "$base" || ! -d "$base" || ! -w "$base" ]]; then
+    base="/tmp"
+  fi
+  local candidate="${base%/}/slovo-cache-$(id -u)"
+  mkdir -p "$candidate" 2>/dev/null || true
+  if [[ -d "$candidate" && -O "$candidate" && ! -L "$candidate" && -w "$candidate" ]]; then
+    chmod 700 "$candidate" 2>/dev/null || true
+    echo "$candidate"
+  else
+    mktemp -d "${base%/}/slovo-cache.XXXXXX"
+  fi
+}
+
+CACHE_ROOT="$(prepare_private_cache_dir)"
+CLANG_CACHE="$CACHE_ROOT/clang-module-cache"
+SWIFT_CACHE="$CACHE_ROOT/swift-module-cache"
+SWIFTPM_CACHE="$CACHE_ROOT/swiftpm-cache"
+mkdir -p "$CLANG_CACHE" "$SWIFT_CACHE" "$SWIFTPM_CACHE"
+export TMPDIR="$CACHE_ROOT"
+export CLANG_MODULE_CACHE_PATH="$CLANG_CACHE"
 
 resolve_macos_sdk() {
   local candidates=()
@@ -23,7 +43,7 @@ resolve_macos_sdk() {
     done < <(ls -d "$sdk_parent"/MacOSX[0-9]*.sdk 2>/dev/null | sort -rV)
   fi
   for sdk in "${candidates[@]}"; do
-    if swiftc -sdk "$sdk" -module-cache-path /tmp/swift-module-cache -typecheck - >/dev/null 2>&1 <<'EOF'
+    if swiftc -sdk "$sdk" -module-cache-path "$SWIFT_CACHE" -typecheck - >/dev/null 2>&1 <<'EOF'
 import SwiftUI
 struct _SlovoSDKProbe: View {
     @State private var ok = false
@@ -46,24 +66,24 @@ swift build \
   -c release \
   --disable-sandbox \
   --build-system native \
-  --cache-path /tmp/swiftpm-cache \
+  --cache-path "$SWIFTPM_CACHE" \
   --manifest-cache local \
   -Xswiftc -sdk -Xswiftc "$SDK_PATH" \
-  -Xswiftc -module-cache-path -Xswiftc /tmp/swift-module-cache \
+  -Xswiftc -module-cache-path -Xswiftc "$SWIFT_CACHE" \
   -Xcc -isysroot -Xcc "$SDK_PATH" \
-  -Xcc -fmodules-cache-path=/tmp/clang-module-cache \
+  -Xcc -fmodules-cache-path="$CLANG_CACHE" \
   --product Slovo
 
 BIN_DIR="$(swift build \
   -c release \
   --disable-sandbox \
   --build-system native \
-  --cache-path /tmp/swiftpm-cache \
+  --cache-path "$SWIFTPM_CACHE" \
   --manifest-cache local \
   -Xswiftc -sdk -Xswiftc "$SDK_PATH" \
-  -Xswiftc -module-cache-path -Xswiftc /tmp/swift-module-cache \
+  -Xswiftc -module-cache-path -Xswiftc "$SWIFT_CACHE" \
   -Xcc -isysroot -Xcc "$SDK_PATH" \
-  -Xcc -fmodules-cache-path=/tmp/clang-module-cache \
+  -Xcc -fmodules-cache-path="$CLANG_CACHE" \
   --show-bin-path)"
 
 BINARY_PATH="$BIN_DIR/Slovo"
@@ -90,7 +110,7 @@ echo "▶ Copying Scriptable companion script..."
 cp "$ROOT_DIR/ios-scriptable/Slovo.js" "$RESOURCES_DIR/Slovo.js"
 
 echo "▶ Generating AppIcon.icns..."
-swift -sdk "$SDK_PATH" -module-cache-path /tmp/swift-module-cache "$ROOT_DIR/scripts/generate_icon.swift" "dist/Slovo.app/Contents/Resources/AppIcon.icns"
+swift -sdk "$SDK_PATH" -module-cache-path "$SWIFT_CACHE" "$ROOT_DIR/scripts/generate_icon.swift" "dist/Slovo.app/Contents/Resources/AppIcon.icns"
 
 cat > "$CONTENTS_DIR/Info.plist" << 'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -130,7 +150,12 @@ cat > "$CONTENTS_DIR/Info.plist" << 'PLIST'
 PLIST
 
 echo "▶ Signing Slovo.app..."
-codesign --force --deep --sign - "$APP_DIR"
+CODESIGN_ID="${CODESIGN_IDENTITY:--}"
+if [[ "$CODESIGN_ID" == "-" ]]; then
+  codesign --force --deep --sign - "$APP_DIR"
+else
+  codesign --force --deep --options runtime --sign "$CODESIGN_ID" "$APP_DIR"
+fi
 
 echo "▶ Verifying bundle..."
 file "dist/Slovo.app/Contents/MacOS/Slovo"

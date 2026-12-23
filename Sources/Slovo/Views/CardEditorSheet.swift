@@ -12,6 +12,8 @@ struct CardEditorSheet: View {
     @State private var translationUA: String = ""
     @State private var englishHint: String = ""
     @State private var example: String = ""
+    @State private var alternatives: [String] = []
+    @State private var didRefreshAlternatives: Bool = false
     @State private var selectedTags: [String] = []
     @State private var customTagInput: String = ""
     @State private var language: StudyLanguage = .french
@@ -65,7 +67,7 @@ struct CardEditorSheet: View {
                         if isTranslating {
                             ProgressView().controlSize(.small)
                         } else {
-                            Text("Автопереклад")
+                            Text("Перекласти")
                         }
                     }
                     .disabled(term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isTranslating)
@@ -156,6 +158,8 @@ struct CardEditorSheet: View {
                 translationUA = card.translationUA
                 englishHint = card.englishHint ?? ""
                 example = card.example ?? ""
+                alternatives = card.alternatives
+                didRefreshAlternatives = false
                 selectedTags = card.tags
                 language = card.language
             } else {
@@ -173,6 +177,8 @@ struct CardEditorSheet: View {
 
         if let res = await TranslationService.translate(text: clean, source: language) {
             translationUA = res.translationUA
+            alternatives = res.alternativesUA
+            didRefreshAlternatives = true
             if language.supportsEnglishBridgeHint, let en = res.englishHint {
                 englishHint = en
             }
@@ -183,12 +189,15 @@ struct CardEditorSheet: View {
         guard canSave, duplicateCard == nil else { return }
         let finalTags = TagPickerBar.mergedTags(selected: selectedTags, pendingInput: customTagInput)
         if var card = existingCard {
-            card.term = term.trimmingCharacters(in: .whitespacesAndNewlines)
+            let newTerm = term.trimmingCharacters(in: .whitespacesAndNewlines)
+            let termChanged = SpellingChecker.normalize(card.term) != SpellingChecker.normalize(newTerm)
+            card.term = newTerm
             card.translationUA = translationUA.trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanHint = englishHint.trimmingCharacters(in: .whitespacesAndNewlines)
             card.englishHint = (language.supportsEnglishBridgeHint && !cleanHint.isEmpty) ? cleanHint : nil
             let cleanEx = example.trimmingCharacters(in: .whitespacesAndNewlines)
             card.example = cleanEx.isEmpty ? nil : cleanEx
+            card.alternatives = (termChanged && !didRefreshAlternatives) ? [] : alternatives
             card.tags = finalTags
             card.language = language
             guard store.updateCard(card) else { return }

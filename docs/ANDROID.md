@@ -20,7 +20,7 @@ When running inside Android, `mobile-web/index.html` detects `window.SlovoAndroi
 
 - `readDatabaseJson()` → loads normalized `words.json` (or empty payload on first launch).
 - `saveDatabaseJson(json)` → validates, normalizes (`NFC`, tags, `settings: null`), rotates daily backup, and writes atomically.
-- `speak(text, localeTag, slow)` → native `TextToSpeech` (`0.92f` normal, `0.68f` slow).
+- `speak(text, localeTag, slow)` → native `TextToSpeech` (`0.92f` normal, `0.32f` slow).
 - `translateAsync(lang, wantsEnglishHint, reqId, query)` → off-thread translation returning to `window.__onTranslateResult(...)`.
 - `requestImportFile()` / `requestExportFile(format)` → Android Storage Access Framework (`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT`), returning results via `window.__onAndroidImportComplete(...)` / `window.__onAndroidExportComplete(...)`.
 
@@ -49,7 +49,8 @@ bash scripts/test_android_java.sh
 Android stores `words.json` and `backups/` in app-private internal storage (`Context.getFilesDir()`) instead of a persistent external folder:
 
 - **Clean uninstall:** Android automatically removes `getFilesDir()` completely when the app is uninstalled, leaving no orphaned files or folders behind (whereas external folders chosen via SAF persist indefinitely after uninstall).
-- **Reliable atomic writes:** direct `File` access avoids SAF `DocumentFile` overhead and expiring URI permissions.
+- **Reliable atomic writes & corruption safety:** direct `File` access avoids SAF `DocumentFile` overhead and expiring URI permissions. If an existing non-empty `words.json` fails to parse, it is quarantined to `words.corrupt_<epoch>.json`, recovered from the newest readable daily backup when available, and never silently overwritten with an empty database.
+- **WebView & backup hardening:** `allowFileAccess` / `allowContentAccess` are disabled, external navigations are blocked, JSON payloads are bounded in depth (`64`) and size (`1 MB` HTTP / `25 MB` import), and `android:allowBackup="false"` keeps `words.json` off Google Drive backups.
 - **Portable backups:** use the one-tap SAF **Import / Export** buttons in the **Dictionary** tab (`words.json` or `.tsv`) whenever transferring or backing up data outside the app.
 
 ## Building the APK

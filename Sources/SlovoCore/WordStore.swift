@@ -10,6 +10,7 @@ public final class WordStore: ObservableObject {
         Set(deletedCards.keys)
     }
     @Published public private(set) var directoryURL: URL
+    @Published public private(set) var lastLoadError: String?
     @Published public var settings: AppSettings {
         didSet {
             if !isLoading {
@@ -44,6 +45,9 @@ public final class WordStore: ObservableObject {
     private var inboxURL: URL
 
     private var isLoading = false
+    private var isSavingDatabase = false
+    private var isProcessingInbox = false
+    private var hasUnrecoveredCorruptPrimaryFile = false
     private var lastKnownWordsModDate: Date?
     private var lastPersistedCardCount: Int = 0
 
@@ -225,6 +229,10 @@ public final class WordStore: ObservableObject {
 
     @discardableResult
     public func processInboxFileIfPresent() async -> Int {
+        guard !isProcessingInbox else { return 0 }
+        isProcessingInbox = true
+        defer { isProcessingInbox = false }
+
         guard FileManager.default.fileExists(atPath: inboxURL.path),
               let raw = try? String(contentsOf: inboxURL, encoding: .utf8) else {
             return 0
@@ -363,7 +371,7 @@ public final class WordStore: ObservableObject {
                 serverTimestamp: payload.serverTimestamp
             )
         } else {
-            let legacyCards = try Self.decoder.decode([WordCard].self, from: data)
+            let legacyCards = try SlovoJSON.decodeLossyCardArray(from: data, using: Self.decoder)
             incoming = SyncPayload(
                 cards: legacyCards,
                 deletedCards: [],
@@ -456,6 +464,9 @@ public final class WordStore: ObservableObject {
         for card in cards where !activeDeletedIDs.contains(card.id) {
             let key = Self.termKey(term: card.term, language: card.language)
             if !key.isEmpty, let existingID = termKeyToID[key], let existing = byID[existingID] {
+                if existingID != card.id {
+                    deletedCards[card.id] = now
+                }
                 if card.reviewCount > existing.reviewCount ||
                     (card.reviewCount == existing.reviewCount && card.updatedAt > existing.updatedAt) {
                     byID[existingID] = WordCard(
@@ -493,6 +504,9 @@ public final class WordStore: ObservableObject {
                 targetID = remote.id
             } else if !key.isEmpty, let matchedID = termKeyToID[key] {
                 targetID = matchedID
+                if targetID != remote.id {
+                    deletedCards[remote.id] = now
+                }
             } else {
                 targetID = remote.id
             }
@@ -705,6 +719,7 @@ public final class WordStore: ObservableObject {
         )
         deletedCards.removeValue(forKey: card.id)
         cards.insert(card, at: 0)
+        hasUnrecoveredCorruptPrimaryFile = false
         saveDatabase()
         return card
     }
@@ -801,6 +816,7 @@ public final class WordStore: ObservableObject {
         }
         if !toInsert.isEmpty {
             cards.insert(contentsOf: toInsert, at: 0)
+            hasUnrecoveredCorruptPrimaryFile = false
             saveDatabase()
         }
         return toInsert.count
@@ -903,7 +919,47 @@ public final class WordStore: ObservableObject {
 
     // MARK: - Persistence & Migration
 
-    private func decodeDirectoryPayload(at dir: URL) -> (payload: SyncPayload?, legacySettings: AppSettings?, foundLegacySidecars: Bool, needsLegacyTombstoneRewrite: Bool) {
+    private func quarantineCorruptFile(_ fileURL: URL, in dir: URL) {
+        guard let corruptData = try? Data(contentsOf: fileURL),
+              let rawText = String(data: corruptData, encoding: .utf8),
+              !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+        // Avoid spamming duplicate quarantine files with identical bytes
+        if let existing = try? FileManager.default.contentsOfDirectory(atPath: dir.path) {
+            for name in existing where name.hasPrefix("words.corrupt_") && name.hasSuffix(".json") {
+                if let prev = try? Data(contentsOf: dir.appendingPathComponent(name)), prev == corruptData {
+                    return
+                }
+            }
+        }
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime]
+        let stamp = fmt.string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let quarantineURL = dir.appendingPathComponent("words.corrupt_\(stamp).json")
+        try? corruptData.write(to: quarantineURL, options: .atomic)
+    }
+
+    private func decodeSinglePayload(data: Data) -> (payload: SyncPayload, hasLegacyTombstones: Bool)? {
+        let hasLegacy = (String(data: data, encoding: .utf8)?.contains("\"deletedCardIDs\"") == true)
+        if let unified = try? Self.decoder.decode(SyncPayload.self, from: data) {
+            return (unified, hasLegacy)
+        }
+        if let legacyCards = try? SlovoJSON.decodeLossyCardArray(from: data, using: Self.decoder) {
+            let wrapped = SyncPayload(
+                cards: legacyCards,
+                deletedCards: [],
+                reviewLogs: [],
+                dailyReviewCounts: [:],
+                settings: nil,
+                serverTimestamp: Date()
+            )
+            return (wrapped, hasLegacy)
+        }
+        return nil
+    }
+
+    private func decodeDirectoryPayload(at dir: URL) -> (payload: SyncPayload?, legacySettings: AppSettings?, foundLegacySidecars: Bool, needsLegacyTombstoneRewrite: Bool, unrecoveredCorruptPrimary: Bool, loadErrorMessage: String?) {
         let dirWordsURL = dir.appendingPathComponent("words.json")
         let dirBackupURL = dir.appendingPathComponent("words.backup.json")
         let dirReviewsURL = dir.appendingPathComponent("reviews.json")
@@ -918,14 +974,52 @@ public final class WordStore: ObservableObject {
         var serverTimestamp = Date()
         var foundAnyData = false
         var needsLegacyTombstoneRewrite = false
+        var primaryWasCorrupt = false
+        var loadErrorMessage: String?
 
-        for fileURL in [dirWordsURL, dirBackupURL] {
-            guard let data = try? Data(contentsOf: fileURL) else { continue }
-            if let rawText = String(data: data, encoding: .utf8),
-               rawText.contains("\"deletedCardIDs\"") {
-                needsLegacyTombstoneRewrite = true
+        if let data = try? Data(contentsOf: dirWordsURL) {
+            let isBlank = String(data: data, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? false
+            if !isBlank {
+                if let decoded = decodeSinglePayload(data: data) {
+                    let unified = decoded.payload
+                    cardsResult = unified.cards
+                    serverTimestamp = unified.serverTimestamp
+                    for rec in unified.deletedCards {
+                        if let existing = deletedResult[rec.id] {
+                            if rec.deletedAt > existing { deletedResult[rec.id] = rec.deletedAt }
+                        } else {
+                            deletedResult[rec.id] = rec.deletedAt
+                        }
+                    }
+                    for log in unified.reviewLogs { logsByID[log.id] = log }
+                    for (dayKey, count) in unified.dailyReviewCounts where count > 0 {
+                        dailyCountsResult[dayKey] = max(dailyCountsResult[dayKey] ?? 0, count)
+                    }
+                    embeddedSettings = unified.settings
+                    needsLegacyTombstoneRewrite = decoded.hasLegacyTombstones
+                    foundAnyData = true
+                } else {
+                    quarantineCorruptFile(dirWordsURL, in: dir)
+                    primaryWasCorrupt = true
+                }
             }
-            if let unified = try? Self.decoder.decode(SyncPayload.self, from: data) {
+        }
+
+        // If primary words.json was missing or corrupt, try legacy words.backup.json and newest rolling backup
+        if !foundAnyData {
+            var recoveryCandidates: [URL] = [dirBackupURL]
+            let backupsDir = dir.appendingPathComponent(Self.backupsFolderName, isDirectory: true)
+            if let files = try? FileManager.default.contentsOfDirectory(atPath: backupsDir.path) {
+                let newestFirst = files.filter { Self.isBackupFilename($0) }.sorted().reversed()
+                for name in newestFirst {
+                    recoveryCandidates.append(backupsDir.appendingPathComponent(name))
+                }
+            }
+            for candidate in recoveryCandidates {
+                guard let data = try? Data(contentsOf: candidate),
+                      let decoded = decodeSinglePayload(data: data) else { continue }
+                let unified = decoded.payload
                 cardsResult = unified.cards
                 serverTimestamp = unified.serverTimestamp
                 for rec in unified.deletedCards {
@@ -940,13 +1034,18 @@ public final class WordStore: ObservableObject {
                     dailyCountsResult[dayKey] = max(dailyCountsResult[dayKey] ?? 0, count)
                 }
                 embeddedSettings = unified.settings
+                needsLegacyTombstoneRewrite = decoded.hasLegacyTombstones
                 foundAnyData = true
-                break
-            } else if let legacyCards = try? Self.decoder.decode([WordCard].self, from: data) {
-                cardsResult = legacyCards
-                foundAnyData = true
+                if primaryWasCorrupt {
+                    loadErrorMessage = "Пошкоджений words.json збережено в карантин і відновлено з резервної копії."
+                }
                 break
             }
+        }
+
+        let unrecoveredCorruptPrimary = primaryWasCorrupt && !foundAnyData
+        if unrecoveredCorruptPrimary {
+            loadErrorMessage = "Не вдалося прочитати words.json. Оригінал збережено поруч у words.corrupt_*.json."
         }
 
         if let data = try? Data(contentsOf: dirDeletedURL),
@@ -985,13 +1084,15 @@ public final class WordStore: ObservableObject {
             )
             : nil
 
-        return (payload, legacySettings, foundLegacySidecars, needsLegacyTombstoneRewrite)
+        return (payload, legacySettings, foundLegacySidecars, needsLegacyTombstoneRewrite, unrecoveredCorruptPrimary, loadErrorMessage)
     }
 
     private func loadAndMigrateFromDisk() {
         isLoading = true
 
         let result = decodeDirectoryPayload(at: directoryURL)
+        self.lastLoadError = result.loadErrorMessage
+        self.hasUnrecoveredCorruptPrimaryFile = result.unrecoveredCorruptPrimary
         var migratedFromUserDefaults = false
         var compactedOnLoad = false
 
@@ -1026,12 +1127,15 @@ public final class WordStore: ObservableObject {
         isLoading = false
         lastPersistedCardCount = FileManager.default.fileExists(atPath: wordsURL.path) ? cards.count : 0
 
-        let needsWrite = migratedFromUserDefaults
+        let needsWrite = !result.unrecoveredCorruptPrimary && (
+            migratedFromUserDefaults
             || result.foundLegacySidecars
             || result.needsLegacyTombstoneRewrite
             || compactedOnLoad
+            || result.loadErrorMessage != nil
             || result.payload?.settings == nil
             || !FileManager.default.fileExists(atPath: wordsURL.path)
+        )
 
         if needsWrite {
             saveDatabase()
@@ -1075,10 +1179,22 @@ public final class WordStore: ObservableObject {
     }
 
     private func saveDatabase() {
+        guard !isSavingDatabase else { return }
+        if hasUnrecoveredCorruptPrimaryFile && cards.isEmpty {
+            return
+        }
+        isSavingDatabase = true
+        defer { isSavingDatabase = false }
+
+        if !isLoading && lastKnownWordsModDate != nil && FileManager.default.fileExists(atPath: wordsURL.path) {
+            _ = reloadExternalChangesIfNeeded()
+        }
+
         guard let data = try? Self.encoder.encode(exportDatabasePayload()) else { return }
         do {
             rotateDailyBackupIfNeeded()
             try data.write(to: wordsURL, options: .atomic)
+            hasUnrecoveredCorruptPrimaryFile = false
             lastPersistedCardCount = cards.count
             lastKnownWordsModDate = fileModificationDate(of: wordsURL)
             cleanupLegacySidecarFiles(in: directoryURL)

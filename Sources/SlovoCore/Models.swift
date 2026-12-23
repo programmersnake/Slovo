@@ -33,6 +33,19 @@ public enum SlovoJSON {
         }
         return dec
     }
+
+    public static func decodeLossyCardArray(from data: Data, using decoder: JSONDecoder = makeDecoder()) throws -> [WordCard] {
+        let elements = try decoder.decode([LossyElement<WordCard>].self, from: data)
+        return elements.compactMap(\.value)
+    }
+}
+
+private struct LossyElement<Element: Decodable>: Decodable {
+    let value: Element?
+
+    init(from decoder: Decoder) throws {
+        self.value = try? Element(from: decoder)
+    }
 }
 
 public enum StudyLanguage: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -510,11 +523,13 @@ public struct WordCard: Identifiable, Codable, Equatable, Sendable {
         updatedAt: Date? = nil
     ) {
         self.id = id
-        self.term = term
-        self.translationUA = translationUA
-        self.englishHint = englishHint
-        self.example = example
-        self.alternatives = alternatives
+        self.term = term.precomposedStringWithCanonicalMapping
+        self.translationUA = translationUA.precomposedStringWithCanonicalMapping
+        let cleanHint = englishHint?.precomposedStringWithCanonicalMapping
+        self.englishHint = cleanHint
+        let cleanExample = example?.precomposedStringWithCanonicalMapping
+        self.example = cleanExample
+        self.alternatives = alternatives.map(\.precomposedStringWithCanonicalMapping)
         self.tags = Self.normalizeTags(tags)
         self.language = language
         self.repetition = repetition
@@ -531,11 +546,11 @@ public struct WordCard: Identifiable, Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try container.decode(UUID.self, forKey: .id)
-        self.term = try container.decode(String.self, forKey: .term)
-        self.translationUA = try container.decode(String.self, forKey: .translationUA)
-        self.englishHint = try container.decodeIfPresent(String.self, forKey: .englishHint)
-        self.example = try container.decodeIfPresent(String.self, forKey: .example)
-        self.alternatives = try container.decodeIfPresent([String].self, forKey: .alternatives) ?? []
+        self.term = (try container.decode(String.self, forKey: .term)).precomposedStringWithCanonicalMapping
+        self.translationUA = (try container.decode(String.self, forKey: .translationUA)).precomposedStringWithCanonicalMapping
+        self.englishHint = (try container.decodeIfPresent(String.self, forKey: .englishHint))?.precomposedStringWithCanonicalMapping
+        self.example = (try container.decodeIfPresent(String.self, forKey: .example))?.precomposedStringWithCanonicalMapping
+        self.alternatives = (try container.decodeIfPresent([String].self, forKey: .alternatives) ?? []).map(\.precomposedStringWithCanonicalMapping)
         self.tags = Self.normalizeTags(try container.decodeIfPresent([String].self, forKey: .tags) ?? [])
         self.language = try container.decode(StudyLanguage.self, forKey: .language)
         self.repetition = try container.decodeIfPresent(Int.self, forKey: .repetition) ?? 0
@@ -645,10 +660,10 @@ public struct SyncPayload: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let serverTimestamp = try container.decodeIfPresent(Date.self, forKey: .serverTimestamp) ?? Date()
-        let cards = try container.decodeIfPresent([WordCard].self, forKey: .cards) ?? []
-        let deletedRecords = try container.decodeIfPresent([DeletedCardRecord].self, forKey: .deletedCards) ?? []
+        let cards = (try container.decodeIfPresent([LossyElement<WordCard>].self, forKey: .cards) ?? []).compactMap(\.value)
+        let deletedRecords = (try container.decodeIfPresent([LossyElement<DeletedCardRecord>].self, forKey: .deletedCards) ?? []).compactMap(\.value)
         let legacyIDs = try container.decodeIfPresent([UUID].self, forKey: .deletedCardIDs) ?? []
-        let reviewLogs = try container.decodeIfPresent([ReviewLogEntry].self, forKey: .reviewLogs) ?? []
+        let reviewLogs = (try container.decodeIfPresent([LossyElement<ReviewLogEntry>].self, forKey: .reviewLogs) ?? []).compactMap(\.value)
         let dailyCounts = try container.decodeIfPresent([String: Int].self, forKey: .dailyReviewCounts) ?? [:]
         let settings = try container.decodeIfPresent(AppSettings.self, forKey: .settings)
 

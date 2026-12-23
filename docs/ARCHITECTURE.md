@@ -78,11 +78,11 @@ flowchart LR
 | [HostingWindowFinder.swift](../Sources/Slovo/Views/HostingWindowFinder.swift) | `SidebarVisualEffectView` and parent `NSWindow` lookup for safe key-event scoping. |
 | [MainWorkspaceView.swift](../Sources/Slovo/Views/MainWorkspaceView.swift) | 4-tab workspace (`Study`, `Games`, `Dictionary`, `Settings`) built with `HStack` + sidebar visual effect. |
 | [MenuBarPopoverView.swift](../Sources/Slovo/Views/MenuBarPopoverView.swift) | Compact Menu Bar popover (`Add` / `Study`). |
-| [QuickAddView.swift](../Sources/Slovo/Views/QuickAddView.swift) | Clean-input Quick Add form (no clipboard auto-read), 350 ms debounced translation, duplicate detection, optional example and tags. |
+| [QuickAddView.swift](../Sources/Slovo/Views/QuickAddView.swift) | Clean-input Quick Add form (no clipboard auto-read), on-demand translation («Перекласти» button or two-step Return), duplicate detection, optional example and tags. |
 | [StudySessionView.swift](../Sources/Slovo/Views/StudySessionView.swift) | SM-2 flashcards (`Foreign → UA` / `UA → Foreign`), `Space`/`1–4`/`R` shortcuts, leech badge, tag filter, and cram mode. |
 | [GamesArcadeView.swift](../Sources/Slovo/Views/GamesArcadeView.swift) | Non-SRS practice rounds prioritizing weak words: *Pairs*, *4-Option Choice*, and *Spelling* (by meaning or audio). |
 | [DictionaryListView.swift](../Sources/Slovo/Views/DictionaryListView.swift) | Summary strip, NFC-aware search (including `#tag`), language/stage/leech/tag filters, editor trigger, and JSON/TSV Import & Export menus. |
-| [CardEditorSheet.swift](../Sources/Slovo/Views/CardEditorSheet.swift) | Modal card editor with auto-translation and `TagPickerBar`. |
+| [CardEditorSheet.swift](../Sources/Slovo/Views/CardEditorSheet.swift) | Modal card editor with on-demand translation and `TagPickerBar`. |
 | [StatsAndSettingsView.swift](../Sources/Slovo/Views/StatsAndSettingsView.swift) | Settings for hotkey, default language, card direction, audio, folder/iCloud Drive switching, and one-click `Slovo.js` installation for Scriptable. |
 
 ### Shared Mobile UI, Clients, Tests & Scripts
@@ -181,7 +181,9 @@ Default new card state: `repetition = 0`, `intervalDays = 0`, `easeFactor = 2.5`
   3. Drop any card whose `id` is in the active `deletedCards` set.
   4. For matching card `id` (or matching normalized `term` + `language`), keep the version with the newer ISO-8601 `updatedAt` (both `Z` and fractional `.SSS Z` formats are supported).
   5. Deduplicate `reviewLogs` by `id`. Keep full log entries for the last **14 study days** (`04:00` local rollover); compact older study days into `dailyReviewCounts["YYYY-MM-DD"] = max(local, incoming, uncompactedCount)` and drop those older entries from `reviewLogs`.
-  6. Only update `settings` if `incoming.settings != null` (portable exports and mobile apps always write `settings: null`).
+  6. When cross-UUID cards merge by matching normalized `term` + `language`, the absorbed duplicate UUID is recorded in `deletedCards` so a deleted word cannot resurrect from older sync snapshots.
+  7. Before persisting edits on macOS or iOS Scriptable, clients LWW-merge against the latest on-disk `words.json`. If a non-empty `words.json` fails to decode, it is quarantined to `words.corrupt_*.json`, recovered from the newest readable `backups/words_YYYY-MM-DD.json` when available, and never silently wiped.
+  8. Only update `settings` if `incoming.settings != null` (portable exports and mobile apps always write `settings: null`).
 - **Anki `.tsv` format:** headers `#separator:tab`, `#html:false`, `#tags column:5`. Columns: `term`, `translationUA` (with optional ` [EN: ...]` suffix), `example`, `language`, `tags` (`slovo::<lang>` plus normalized tags with spaces encoded as `_`).
 
 ---

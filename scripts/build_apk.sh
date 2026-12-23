@@ -88,18 +88,21 @@ fi
 # --- Release key (one-time) ---
 if [[ ! -f "$ANDROID_DIR/keystore.properties" ]]; then
   echo "▶ Creating private release key (one-time)..."
-  PASS="$(openssl rand -hex 16)"
-  keytool -genkeypair -noprompt \
-    -keystore "$ANDROID_DIR/slovo-release.jks" -storetype PKCS12 \
-    -alias slovo -keyalg RSA -keysize 4096 -validity 36500 \
-    -storepass "$PASS" -keypass "$PASS" -dname "CN=Slovo"
-  cat > "$ANDROID_DIR/keystore.properties" <<EOF
+  (
+    umask 077
+    export SLOVO_KEY_PASS="$(openssl rand -hex 16)"
+    keytool -genkeypair -noprompt \
+      -keystore "$ANDROID_DIR/slovo-release.jks" -storetype PKCS12 \
+      -alias slovo -keyalg RSA -keysize 4096 -validity 36500 \
+      -storepass:env SLOVO_KEY_PASS -keypass:env SLOVO_KEY_PASS -dname "CN=Slovo"
+    cat > "$ANDROID_DIR/keystore.properties" <<EOF
 storeFile=slovo-release.jks
-storePassword=$PASS
+storePassword=$SLOVO_KEY_PASS
 keyAlias=slovo
-keyPassword=$PASS
+keyPassword=$SLOVO_KEY_PASS
 EOF
-  chmod 600 "$ANDROID_DIR/keystore.properties" "$ANDROID_DIR/slovo-release.jks"
+    unset SLOVO_KEY_PASS
+  )
 fi
 
 echo "▶ Syncing shared mobile UI..."

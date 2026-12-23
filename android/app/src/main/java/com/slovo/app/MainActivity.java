@@ -11,6 +11,8 @@ import android.speech.tts.TextToSpeech;
 import android.view.View;
 import android.view.Window;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -41,6 +43,10 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private static final int REQ_IMPORT_FILE = 1001;
     private static final int REQ_EXPORT_JSON = 1002;
     private static final int REQ_EXPORT_TSV = 1003;
+    private static final int MAX_HTTP_RESPONSE_BYTES = 1_048_576;
+    private static final int MAX_IMPORT_FILE_BYTES = 25 * 1_048_576;
+    private static final String APP_ASSET_URL = "file:///android_asset/index.html";
+    private static final String APP_ASSET_PREFIX = "file:///android_asset/";
 
     private WebView webView;
     private SlovoStorageEngine storage;
@@ -61,15 +67,33 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
-        settings.setAllowFileAccess(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
 
-        webView.setWebViewClient(new WebViewClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request == null ? null : request.getUrl();
+                String url = uri == null ? "" : uri.toString();
+                return !(APP_ASSET_URL.equals(url) || "about:blank".equals(url));
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri uri = request == null ? null : request.getUrl();
+                String url = uri == null ? "" : uri.toString();
+                if (url.startsWith(APP_ASSET_PREFIX) || "about:blank".equals(url)) {
+                    return null;
+                }
+                return new WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", null, null);
+            }
+        });
         webView.addJavascriptInterface(new Bridge(), "SlovoAndroid");
         webView.setBackgroundColor(isDarkMode() ? Color.parseColor("#0C0D10") : Color.parseColor("#F4F5F7"));
         setContentView(webView);
 
-        webView.loadUrl("file:///android_asset/index.html");
+        webView.loadUrl(APP_ASSET_URL);
     }
 
     @Override
@@ -134,7 +158,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             if (is == null) {
                 throw new IllegalStateException("Не вдалося відкрити файл");
             }
-            String content = readAllUtf8(is);
+            String content = readAllUtf8(is, MAX_IMPORT_FILE_BYTES);
             SlovoStorageEngine.ImportResult result = storage.importContent(content, uri.getLastPathSegment());
             response.put("ok", true);
             response.put("changed", result.changedCount);
@@ -143,7 +167,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             response.put("ok", false);
             response.put("error", "Помилка імпорту: " + e.getMessage());
         }
-        String jsArg = SlovoJson.stringifyCompact(response);
+        String jsArg = safeJsJson(SlovoJson.stringifyCompact(response));
         postJs("window.__onAndroidImportComplete && window.__onAndroidImportComplete(" + jsArg + ")");
     }
 
@@ -163,8 +187,15 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             response.put("ok", false);
             response.put("error", "Помилка експорту: " + e.getMessage());
         }
-        String jsArg = SlovoJson.stringifyCompact(response);
+        String jsArg = safeJsJson(SlovoJson.stringifyCompact(response));
         postJs("window.__onAndroidExportComplete && window.__onAndroidExportComplete(" + jsArg + ")");
+    }
+
+    private static String safeJsJson(String json) {
+        return json
+                .replace("<", "\\u003c")
+                .replace("\u2028", "\\u2028")
+                .replace("\u2029", "\\u2029");
     }
 
     private void postJs(String script) {
@@ -200,20 +231,35 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         decor.setSystemUiVisibility(flags);
     }
 
-    private static String readAllUtf8(InputStream is) throws Exception {
+    private static String readAllUtf8(InputStream is, int maxBytes) throws Exception {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         byte[] buf = new byte[4096];
+        int total = 0;
         int n;
         while ((n = is.read(buf)) != -1) {
+            total += n;
+            if (total > maxBytes) {
+                throw new IllegalArgumentException("Перевищено ліміт розміру файлу (" + (maxBytes / 1_048_576) + " МБ)");
+            }
             bos.write(buf, 0, n);
         }
         return bos.toString("UTF-8");
     }
 
+    private static boolean isSafeForMyMemory(String text) {
+        return text.length() <= 80 && !text.contains("\n") && !text.contains("\r") && !text.contains("://");
+    }
+
     private Map<String, Object> translatePair(String text, String src, String dst) {
-        Map<String, Object> gtx = fetchGoogleTranslate(text, src, dst);
+        if (text == null) return null;
+        String clean = text.trim();
+        if (clean.isEmpty() || clean.length() > 500) return null;
+        Map<String, Object> gtx = fetchGoogleTranslate(clean, src, dst);
         if (gtx != null) return gtx;
-        return fetchMyMemory(text, src, dst);
+        if (isSafeForMyMemory(clean)) {
+            return fetchMyMemory(clean, src, dst);
+        }
+        return null;
     }
 
     @SuppressWarnings("unchecked")
@@ -307,7 +353,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) return null;
             try (InputStream is = conn.getInputStream()) {
-                return readAllUtf8(is);
+                return readAllUtf8(is, MAX_HTTP_RESPONSE_BYTES);
             }
         } catch (Exception e) {
             return null;
@@ -356,7 +402,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                     res.put("alternativesUA", uaRes != null ? uaRes.get("alternatives") : new ArrayList<>());
                     res.put("englishHint", enRes != null ? enRes.get("text") : "");
                 }
-                postJs("window.__onTranslateResult && window.__onTranslateResult(" + SlovoJson.stringifyCompact(res) + ")");
+                postJs("window.__onTranslateResult && window.__onTranslateResult(" + safeJsJson(SlovoJson.stringifyCompact(res)) + ")");
             });
         }
 

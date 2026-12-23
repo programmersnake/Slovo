@@ -62,6 +62,7 @@ public final class SlovoStorageEngine {
     private final File storageDir;
     private final File wordsFile;
     private int lastPersistedCardCount;
+    private boolean unrecoveredCorruptPrimary = false;
 
     public SlovoStorageEngine(File storageDir) {
         this.storageDir = storageDir;
@@ -70,12 +71,8 @@ public final class SlovoStorageEngine {
             storageDir.mkdirs();
         }
         if (wordsFile.exists()) {
-            try {
-                Map<String, Object> existing = parsePayloadOrEmpty(readUtf8(wordsFile));
-                this.lastPersistedCardCount = asList(existing.get("cards")).size();
-            } catch (Exception e) {
-                this.lastPersistedCardCount = 0;
-            }
+            Map<String, Object> existing = loadCurrentPayloadOrRecover();
+            this.lastPersistedCardCount = asList(existing.get("cards")).size();
         } else {
             this.lastPersistedCardCount = 0;
         }
@@ -85,20 +82,22 @@ public final class SlovoStorageEngine {
         if (!wordsFile.exists()) {
             return SlovoJson.stringifyPretty(emptyPayload());
         }
-        try {
-            Map<String, Object> normalized = parsePayloadOrEmpty(readUtf8(wordsFile));
-            return SlovoJson.stringifyPretty(normalized);
-        } catch (Exception e) {
-            return SlovoJson.stringifyPretty(emptyPayload());
-        }
+        return SlovoJson.stringifyPretty(loadCurrentPayloadOrRecover());
     }
 
     public synchronized boolean saveFromUiJson(String rawJson) {
+        if (rawJson == null || rawJson.trim().isEmpty()) {
+            return false;
+        }
         try {
             Map<String, Object> normalized = parsePayloadOrEmpty(rawJson);
+            if (unrecoveredCorruptPrimary && asList(normalized.get("cards")).isEmpty()) {
+                return false;
+            }
             normalized.put("settings", null);
             normalized.put("serverTimestamp", Instant.now().toString());
             persistAtomic(normalized, LocalDateTime.now());
+            unrecoveredCorruptPrimary = false;
             return true;
         } catch (Exception e) {
             return false;
@@ -185,10 +184,21 @@ public final class SlovoStorageEngine {
             Map<String, Object> card = normalizeCard(asMap(item));
             if (card == null) continue;
             String id = asString(card.get("id"), "");
-            if (!activeDeletedIds.contains(id)) {
-                byId.put(id, card);
-                termKeyToId.put(duplicateKey(asString(card.get("term"), ""), asString(card.get("language"), "fr")), id);
+            if (activeDeletedIds.contains(id)) continue;
+            String termKey = duplicateKey(asString(card.get("term"), ""), asString(card.get("language"), "fr"));
+            String existingId = termKeyToId.get(termKey);
+            if (existingId != null && byId.containsKey(existingId)) {
+                if (!existingId.equals(id)) {
+                    mergedTombstones.put(id, now);
+                }
+                if (isCardPreferred(card, byId.get(existingId))) {
+                    card.put("id", existingId);
+                    byId.put(existingId, card);
+                }
+                continue;
             }
+            byId.put(id, card);
+            termKeyToId.put(termKey, id);
         }
 
         int changedCount = 0;
@@ -204,6 +214,9 @@ public final class SlovoStorageEngine {
             if (existing == null && termKeyToId.containsKey(termKey)) {
                 targetId = termKeyToId.get(termKey);
                 existing = byId.get(targetId);
+                if (!targetId.equals(id)) {
+                    mergedTombstones.put(id, now);
+                }
             }
             if (existing == null) {
                 byId.put(id, remote);
@@ -220,6 +233,7 @@ public final class SlovoStorageEngine {
                 }
             }
         }
+        prunedDeletedCards = pruneAndFormatDeletedCards(mergedTombstones, now);
 
         List<Map<String, Object>> mergedCards = new ArrayList<>(byId.values());
         mergedCards.sort((a, b) -> {
@@ -445,14 +459,102 @@ public final class SlovoStorageEngine {
     }
 
     private Map<String, Object> loadCurrentPayload() {
+        return loadCurrentPayloadOrRecover();
+    }
+
+    private Map<String, Object> loadCurrentPayloadOrRecover() {
         if (!wordsFile.exists()) {
+            unrecoveredCorruptPrimary = false;
+            return emptyPayload();
+        }
+        String raw;
+        try {
+            raw = readUtf8(wordsFile);
+        } catch (Exception e) {
+            unrecoveredCorruptPrimary = true;
+            return emptyPayload();
+        }
+        if (raw == null || raw.trim().isEmpty()) {
+            unrecoveredCorruptPrimary = false;
             return emptyPayload();
         }
         try {
-            return parsePayloadOrEmpty(readUtf8(wordsFile));
-        } catch (Exception e) {
+            Map<String, Object> parsed = parsePayloadOrEmpty(raw);
+            unrecoveredCorruptPrimary = false;
+            return parsed;
+        } catch (Exception primaryError) {
+            quarantineCorruptFile(wordsFile, raw);
+            File backupsDir = new File(storageDir, BACKUPS_DIR);
+            String[] list = backupsDir.list();
+            if (list != null) {
+                List<String> matching = new ArrayList<>();
+                for (String name : list) {
+                    if (BACKUP_FILE_PATTERN.matcher(name).matches()) {
+                        matching.add(name);
+                    }
+                }
+                Collections.sort(matching, Collections.reverseOrder());
+                for (String name : matching) {
+                    try {
+                        Map<String, Object> recovered = parsePayloadOrEmpty(readUtf8(new File(backupsDir, name)));
+                        unrecoveredCorruptPrimary = false;
+                        return recovered;
+                    } catch (Exception ignored) {
+                        // Try older backup
+                    }
+                }
+            }
+            unrecoveredCorruptPrimary = true;
             return emptyPayload();
         }
+    }
+
+    private void quarantineCorruptFile(File sourceFile, String rawContent) {
+        try {
+            byte[] bytes = rawContent.getBytes(StandardCharsets.UTF_8);
+            File[] existing = storageDir.listFiles();
+            if (existing != null) {
+                for (File f : existing) {
+                    String name = f.getName();
+                    if (name.startsWith("words.corrupt_") && name.endsWith(".json") && f.length() == bytes.length) {
+                        if (Arrays.equals(Files.readAllBytes(f.toPath()), bytes)) {
+                            return;
+                        }
+                    }
+                }
+            }
+            File quarantine = new File(storageDir, "words.corrupt_" + Instant.now().getEpochSecond() + ".json");
+            Files.write(quarantine.toPath(), bytes);
+        } catch (IOException ignored) {
+            // Keep original wordsFile untouched even if quarantine write fails
+        }
+    }
+
+    private static boolean isCardPreferred(Map<String, Object> candidate, Map<String, Object> existing) {
+        int candRev = asInt(candidate.get("reviewCount"), 0);
+        int existRev = asInt(existing.get("reviewCount"), 0);
+        if (candRev != existRev) {
+            return candRev > existRev;
+        }
+        Instant candTs = parseInstantSafe(asString(candidate.get("updatedAt"), ""));
+        Instant existTs = parseInstantSafe(asString(existing.get("updatedAt"), ""));
+        return candTs.isAfter(existTs);
+    }
+
+    private List<Map<String, Object>> deduplicateCards(List<?> rawList, Set<String> activeDeletedIds) {
+        Map<String, Map<String, Object>> byKey = new LinkedHashMap<>();
+        for (Object item : rawList) {
+            Map<String, Object> c = normalizeCard(asMap(item));
+            if (c == null) continue;
+            String id = asString(c.get("id"), "");
+            if (activeDeletedIds != null && activeDeletedIds.contains(id)) continue;
+            String key = duplicateKey(asString(c.get("term"), ""), asString(c.get("language"), "fr"));
+            Map<String, Object> existing = byKey.get(key);
+            if (existing == null || isCardPreferred(c, existing)) {
+                byKey.put(key, c);
+            }
+        }
+        return new ArrayList<>(byKey.values());
     }
 
     private Map<String, Object> parsePayloadOrEmpty(String rawJson) {
@@ -462,15 +564,7 @@ public final class SlovoStorageEngine {
         Object parsed = SlovoJson.parse(rawJson);
         Map<String, Object> result = emptyPayload();
         if (parsed instanceof List) {
-            List<Map<String, Object>> normalizedCards = new ArrayList<>();
-            Set<String> seenKeys = new HashSet<>();
-            for (Object item : (List<?>) parsed) {
-                Map<String, Object> c = normalizeCard(asMap(item));
-                if (c != null && seenKeys.add(duplicateKey(asString(c.get("term"), ""), asString(c.get("language"), "fr")))) {
-                    normalizedCards.add(c);
-                }
-            }
-            result.put("cards", normalizedCards);
+            result.put("cards", deduplicateCards((List<?>) parsed, null));
             return result;
         }
         Map<String, Object> obj = asMap(parsed);
@@ -492,25 +586,20 @@ public final class SlovoStorageEngine {
             activeDeletedIds.add(asString(rec.get("id"), ""));
         }
 
-        List<Map<String, Object>> normalizedCards = new ArrayList<>();
-        Set<String> seenKeys = new HashSet<>();
-        for (Object item : asList(obj.get("cards"))) {
-            Map<String, Object> c = normalizeCard(asMap(item));
-            if (c == null) continue;
-            String id = asString(c.get("id"), "");
-            if (activeDeletedIds.contains(id)) continue;
-            if (seenKeys.add(duplicateKey(asString(c.get("term"), ""), asString(c.get("language"), "fr")))) {
-                normalizedCards.add(c);
-            }
-        }
+        List<Map<String, Object>> normalizedCards = deduplicateCards(asList(obj.get("cards")), activeDeletedIds);
 
-        List<Map<String, Object>> rawLogs = new ArrayList<>();
+        Map<String, Map<String, Object>> logsById = new LinkedHashMap<>();
         for (Object item : asList(obj.get("reviewLogs"))) {
             Map<String, Object> log = asMap(item);
-            if (log != null) rawLogs.add(log);
+            if (log == null) continue;
+            String logId = asString(log.get("id"), "").trim();
+            if (logId.isEmpty()) {
+                logId = asString(log.get("cardId"), "") + "::" + asString(log.get("timestamp"), "");
+            }
+            logsById.put(logId, log);
         }
         Map<String, Integer> rawDailyCounts = extractDailyCounts(obj.get("dailyReviewCounts"));
-        CompactedHistory compacted = compactReviewHistory(rawLogs, rawDailyCounts, now, zone);
+        CompactedHistory compacted = compactReviewHistory(new ArrayList<>(logsById.values()), rawDailyCounts, now, zone);
 
         result.put("cards", normalizedCards);
         result.put("deletedCards", prunedDeletedCards);
@@ -528,7 +617,7 @@ public final class SlovoStorageEngine {
         if (term.isEmpty() || ua.isEmpty()) return null;
 
         String nowIso = Instant.now().toString();
-        String id = asString(raw.get("id"), "").trim();
+        String id = asString(raw.get("id"), "").trim().replaceAll("[^a-zA-Z0-9_.:-]", "");
         if (id.isEmpty()) id = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
 
         String lang = asString(raw.get("language"), "fr").toLowerCase(Locale.ROOT);

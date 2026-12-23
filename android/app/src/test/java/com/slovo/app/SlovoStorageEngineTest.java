@@ -23,6 +23,7 @@ public final class SlovoStorageEngineTest {
         testJsonMergeAndLegacyArray();
         testDuplicateWordDeduplication();
         testTombstoneTtlAndReviewLogCompaction();
+        testSecurityAndIntegrityFixes();
         testAnkiTsvRoundTrip();
         System.out.println("ALL ANDROID JAVA TESTS PASSED");
     }
@@ -258,6 +259,86 @@ public final class SlovoStorageEngineTest {
             System.out.println("✓ Tombstone TTL, legacy migration & reviewLogs compaction passed");
         } finally {
             deleteRecursive(dir);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void testSecurityAndIntegrityFixes() throws Exception {
+        // 1. SlovoJson depth limit prevents StackOverflowError
+        StringBuilder deep = new StringBuilder();
+        for (int i = 0; i < 100; i++) deep.append('[');
+        for (int i = 0; i < 100; i++) deep.append(']');
+        boolean threwDepth = false;
+        try {
+            SlovoJson.parse(deep.toString());
+        } catch (IllegalArgumentException e) {
+            threwDepth = true;
+        }
+        assertTrue(threwDepth, "SlovoJson must reject deeply nested JSON with IllegalArgumentException");
+
+        // 2. SlovoJson escapes U+2028 / U+2029
+        String escaped = SlovoJson.stringifyCompact("a\u2028b\u2029c");
+        assertTrue(escaped.contains("\\u2028") && escaped.contains("\\u2029"), "U+2028 and U+2029 must be escaped");
+
+        File dir = Files.createTempDirectory("slovo-android-test-sec-").toFile();
+        try {
+            // 3. Corrupt words.json must be quarantined and NEVER wiped
+            File wordsFile = new File(dir, "words.json");
+            String broken = "{ invalid json!!!";
+            Files.write(wordsFile.toPath(), broken.getBytes(StandardCharsets.UTF_8));
+            SlovoStorageEngine corruptEngine = new SlovoStorageEngine(dir);
+            assertTrue(!corruptEngine.saveFromUiJson(""), "Empty saveFromUiJson must be rejected");
+            assertTrue(!corruptEngine.saveFromUiJson("{\"cards\":[]}"), "Empty overwrite over unrecovered corrupt DB must be blocked");
+            assertEqual(broken, new String(Files.readAllBytes(wordsFile.toPath()), StandardCharsets.UTF_8), "Corrupt words.json must stay intact");
+            String[] names = dir.list();
+            boolean hasQuarantine = false;
+            if (names != null) {
+                for (String n : names) if (n.startsWith("words.corrupt_")) hasQuarantine = true;
+            }
+            assertTrue(hasQuarantine, "Corrupt words.json must create quarantine copy");
+        } finally {
+            deleteRecursive(dir);
+        }
+
+        // 4. Smart dedup prefers higher reviewCount + deduplicates reviewLogs IDs + tombstones absorbed UUID
+        File dir2 = Files.createTempDirectory("slovo-android-test-dedup2-").toFile();
+        try {
+            SlovoStorageEngine engine = new SlovoStorageEngine(dir2);
+            Instant now = Instant.now();
+            Instant oldLog = SlovoStorageEngine.studyDateForInstant(now, ZoneId.systemDefault())
+                    .minusDays(18).atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant();
+            String oldDayKey = SlovoStorageEngine.studyDateForInstant(now, ZoneId.systemDefault())
+                    .minusDays(18).format(DateTimeFormatter.ISO_LOCAL_DATE);
+
+            String raw = "{"
+                    + "\"cards\":["
+                    + "{\"id\":\"NEW_0\",\"term\":\"bonjour\",\"translationUA\":\"привіт\",\"language\":\"fr\",\"reviewCount\":0,\"createdAt\":\"" + now + "\",\"updatedAt\":\"" + now + "\"},"
+                    + "{\"id\":\"OLD_5\",\"term\":\"bonjour\",\"translationUA\":\"добрий день\",\"language\":\"fr\",\"reviewCount\":5,\"createdAt\":\"" + now.minus(1, ChronoUnit.DAYS) + "\",\"updatedAt\":\"" + now.minus(1, ChronoUnit.DAYS) + "\"}"
+                    + "],"
+                    + "\"reviewLogs\":["
+                    + "{\"id\":\"DUP_LOG\",\"cardId\":\"OLD_5\",\"timestamp\":\"" + oldLog + "\",\"grade\":3,\"mode\":\"flashcard\"},"
+                    + "{\"id\":\"DUP_LOG\",\"cardId\":\"OLD_5\",\"timestamp\":\"" + oldLog + "\",\"grade\":3,\"mode\":\"flashcard\"}"
+                    + "]}";
+            assertTrue(engine.saveFromUiJson(raw), "Save must succeed");
+            Map<String, Object> loaded = (Map<String, Object>) SlovoJson.parse(engine.readDatabaseJson());
+            List<Object> cards = (List<Object>) loaded.get("cards");
+            assertEqual(1, cards.size(), "Duplicate term must collapse to 1");
+            assertEqual("OLD_5", ((Map<String, Object>) cards.get(0)).get("id"), "Dedup must keep higher reviewCount card");
+            Map<String, Object> daily = (Map<String, Object>) loaded.get("dailyReviewCounts");
+            assertEqual(1, ((Number) daily.get(oldDayKey)).intValue(), "Duplicate reviewLog ID must not double-count");
+
+            // Absorbed cross-UUID must be tombstoned on importJson
+            String incoming = "{\"cards\":[{\"id\":\"REMOTE_99\",\"term\":\"Bonjour!\",\"translationUA\":\"салют\",\"language\":\"fr\",\"updatedAt\":\"" + now.plusSeconds(10) + "\"}]}";
+            SlovoStorageEngine.ImportResult merged = engine.importContent(incoming, "words.json");
+            List<Object> deleted = (List<Object>) merged.mergedPayload.get("deletedCards");
+            boolean tombstonedRemote = false;
+            for (Object item : deleted) {
+                if ("REMOTE_99".equals(((Map<String, Object>) item).get("id"))) tombstonedRemote = true;
+            }
+            assertTrue(tombstonedRemote, "Absorbed cross-UUID REMOTE_99 must be tombstoned");
+            System.out.println("✓ Security, depth cap, quarantine, smart dedup & absorbed UUID tombstone passed");
+        } finally {
+            deleteRecursive(dir2);
         }
     }
 

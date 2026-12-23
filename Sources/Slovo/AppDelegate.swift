@@ -267,6 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func showQuickPanel() {
         guard let panel = quickPanel else { return }
         popover?.performClose(nil)
+        _ = store.reloadExternalChangesIfNeeded()
 
         if let frontmost = NSWorkspace.shared.frontmostApplication,
            frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {

@@ -44,9 +44,8 @@ if [[ -z "$JAVA_BIN_DIR" ]]; then
   exit 1
 fi
 
-OUT_DIR="/tmp/slovo-android-java-tests"
-rm -rf "$OUT_DIR"
-mkdir -p "$OUT_DIR"
+OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/slovo-android-java-tests.XXXXXX")"
+trap 'rm -rf "$OUT_DIR"' EXIT
 
 echo "▶ Compiling pure-Java Android engine (--release 21)..."
 "$JAVA_BIN_DIR/javac" --release 21 -encoding UTF-8 -d "$OUT_DIR" \

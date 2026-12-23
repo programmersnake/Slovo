@@ -26,6 +26,7 @@ struct QuickAddView: View {
     @State private var userEditedEN: Bool = false
     @State private var isTranslating: Bool = false
     @State private var translationError: Bool = false
+    @State private var lastTranslatedTerm: String? = nil
     @State private var showExampleField: Bool = false
     @State private var selectedTags: [String] = []
     @State private var customTagInput: String = ""
@@ -134,7 +135,14 @@ struct QuickAddView: View {
                     manualLanguageLocked = true
                     if selectedLanguage != lang {
                         selectedLanguage = lang
-                        triggerImmediateTranslation(force: true)
+                        if !lang.supportsEnglishBridgeHint && !userEditedEN {
+                            englishHint = ""
+                        }
+                        if lastTranslatedTerm != nil && !userEditedUA {
+                            translationUA = ""
+                            alternatives = []
+                            lastTranslatedTerm = nil
+                        }
                     }
                 } label: {
                     Text("\(lang.flag) \(lang.shortCode)")
@@ -167,10 +175,14 @@ struct QuickAddView: View {
             .focused($focusedField, equals: .term)
             .onSubmit {
                 if notifyDuplicateIfPresent() { return }
+                let cleanTerm = term.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleanTerm.isEmpty else { return }
                 if canSave {
                     saveWord(keepOpen: false)
-                } else {
-                    focusedField = .translationUA
+                } else if !isTranslating {
+                    userEditedUA = false
+                    userEditedEN = false
+                    triggerImmediateTranslation(force: true)
                 }
             }
 
@@ -252,12 +264,16 @@ struct QuickAddView: View {
                         userEditedEN = false
                         triggerImmediateTranslation(force: true)
                     } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                        Text("Перекласти")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
+                            .foregroundStyle(Color.accentColor)
                     }
                     .buttonStyle(.plain)
-                    .help("Перекласти заново")
+                    .disabled(term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .help("Перекласти слово (↩)")
                 }
             }
             .padding(.horizontal, 10)
@@ -265,7 +281,7 @@ struct QuickAddView: View {
             .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
 
             if translationError && translationUA.isEmpty {
-                Text("Автопереклад тимчасово недоступний — введіть переклад вручну.")
+                Text("Не вдалося перекласти — введіть переклад вручну.")
                     .font(.caption2)
                     .foregroundStyle(.orange)
             }
@@ -298,7 +314,7 @@ struct QuickAddView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
-            TextField("Англійська підказка (авто)...", text: Binding(
+            TextField("Англійська підказка (необов'язково)...", text: Binding(
                 get: { englishHint },
                 set: { newValue in
                     englishHint = newValue
@@ -379,8 +395,9 @@ struct QuickAddView: View {
     }
 
     private var footerBar: some View {
-        HStack(spacing: 10) {
-            Text(isFloatingPanel ? "↩ Зберегти · ⌘↩ Ще одне · Esc Закрити" : "↩ Зберегти · ⌘↩ Ще одне")
+        let enterAction = canSave ? "↩ Зберегти" : "↩ Перекласти"
+        return HStack(spacing: 10) {
+            Text(isFloatingPanel ? "\(enterAction) · ⌘↩ Ще одне · Esc Закрити" : "\(enterAction) · ⌘↩ Ще одне")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
 
@@ -418,6 +435,7 @@ struct QuickAddView: View {
         userEditedEN = false
         isTranslating = false
         translationError = false
+        lastTranslatedTerm = nil
         showExampleField = false
         selectedTags = []
         customTagInput = ""
@@ -432,33 +450,41 @@ struct QuickAddView: View {
 
     private func handleTermChanged(_ newValue: String) {
         translateTask?.cancel()
+        isTranslating = false
         translationError = false
         duplicateToast = nil
 
         let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            isTranslating = false
             alternatives = []
             translationUA = ""
             englishHint = ""
             userEditedUA = false
             userEditedEN = false
             manualLanguageLocked = false
+            lastTranslatedTerm = nil
             return
+        }
+
+        if let last = lastTranslatedTerm, SpellingChecker.normalize(trimmed) != SpellingChecker.normalize(last) {
+            if !userEditedUA {
+                translationUA = ""
+                alternatives = []
+            }
+            if !userEditedEN {
+                englishHint = ""
+            }
+            lastTranslatedTerm = nil
         }
 
         if !manualLanguageLocked {
             let detected = LanguageDetector.detect(trimmed, fallback: store.settings.defaultLanguage)
             if detected != selectedLanguage {
                 selectedLanguage = detected
+                if !detected.supportsEnglishBridgeHint && !userEditedEN {
+                    englishHint = ""
+                }
             }
-        }
-
-        let currentLang = selectedLanguage
-        translateTask = Task {
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            guard !Task.isCancelled else { return }
-            await runTranslation(text: trimmed, language: currentLang)
         }
     }
 
@@ -499,6 +525,7 @@ struct QuickAddView: View {
             englishHint = ""
         }
         alternatives = result.alternativesUA
+        lastTranslatedTerm = text
         translationError = false
     }
 
