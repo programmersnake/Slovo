@@ -22,7 +22,7 @@ public enum TranslationService {
 
     public static func translate(text: String, source: StudyLanguage) async -> TranslationResult? {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return nil }
+        guard !cleaned.isEmpty, cleaned.count <= 500 else { return nil }
 
         if source.supportsEnglishBridgeHint {
             async let uaOutcome = translatePair(text: cleaned, source: source.rawValue, target: "uk")
@@ -51,6 +51,10 @@ public enum TranslationService {
         }
     }
 
+    private static func isSafeForMyMemory(_ text: String) -> Bool {
+        text.count <= 80 && !text.contains("\n") && !text.contains("\r") && !text.contains("://")
+    }
+
     private static func translatePair(
         text: String,
         source: String,
@@ -59,7 +63,8 @@ public enum TranslationService {
         if let gtx = await fetchGoogleGTX(text: text, source: source, target: target) {
             return gtx
         }
-        if let fallback = await fetchMyMemoryFallback(text: text, source: source, target: target) {
+        if isSafeForMyMemory(text),
+           let fallback = await fetchMyMemoryFallback(text: text, source: source, target: target) {
             return (fallback, [])
         }
         return nil

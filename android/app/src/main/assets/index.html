@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-src slovo: about:;">
 <title>Slovo</title>
 <style>
   :root {
@@ -766,11 +767,38 @@
     return { reviewLogs: keptLogs, dailyReviewCounts: sortedDaily };
   }
 
+  function sanitizeCardId(id) {
+    const clean = String(id || "").trim().replace(/[^a-zA-Z0-9_.:-]/g, "");
+    return clean || genUUID();
+  }
+
+  function normalizeCardFields(c) {
+    const out = Object.assign({}, c);
+    out.id = sanitizeCardId(c.id);
+    out.term = toNFC(c.term || "").trim();
+    out.translationUA = toNFC(c.translationUA || "").trim();
+    if (c.englishHint != null) {
+      const hint = toNFC(c.englishHint).trim();
+      out.englishHint = hint || null;
+    }
+    if (c.example != null) {
+      const ex = toNFC(c.example).trim();
+      out.example = ex || null;
+    }
+    if (Array.isArray(c.alternatives)) {
+      out.alternatives = c.alternatives
+        .map(function(a) { return toNFC(a).trim(); })
+        .filter(Boolean);
+    }
+    return out;
+  }
+
   function dedupeCardsList(rawCards) {
     const byKey = {};
     const order = [];
-    (Array.isArray(rawCards) ? rawCards : []).forEach(function(c) {
-      if (!c || typeof c !== "object") return;
+    (Array.isArray(rawCards) ? rawCards : []).forEach(function(rawCard) {
+      if (!rawCard || typeof rawCard !== "object") return;
+      const c = normalizeCardFields(rawCard);
       const norm = normalizeText(c.term || "");
       const key = norm ? ((c.language || "fr") + "::" + norm) : ("__id__::" + (c.id || order.length));
       if (!byKey[key]) {
@@ -847,7 +875,7 @@
     editTags: [],
     editCustomTag: "",
     translateReqId: 0,
-    translateTimer: null,
+    addLastTranslatedTerm: "",
     // Study
     studyQueue: [],
     studyRevealed: false,
@@ -929,6 +957,7 @@
       } else {
         state.addEN = "";
       }
+      state.addLastTranslatedTerm = state.addTerm.trim();
     }
     renderAddDynamicFields();
   };
@@ -979,6 +1008,7 @@
   }
 
   window.__flushPendingSave = flushSaveNow;
+  window.__isSaveDirty = function() { return !!saveDirty; };
   window.__closeModalIfOpen = function() {
     if (state.tagMgrOpen) {
       window.closeTagManager();
@@ -1020,7 +1050,7 @@
   }
 
   function safeId(id) {
-    return String(id || "").replace(/[^a-zA-Z0-9-]/g, "");
+    return String(id || "").replace(/[^a-zA-Z0-9_.:-]/g, "");
   }
 
   function esc(str) {
@@ -1081,11 +1111,40 @@
   function expandSlashVariants(term) {
     const str = String(term || "");
     const out = [str];
-    if (str.indexOf("/") !== -1) {
+    if (str.indexOf("/") === -1) return out;
+
+    if (/\s+\/\s*|\s*\/\s+/.test(str)) {
       str.split("/").forEach(function(part) {
         const clean = toNFC(part).trim();
         if (clean && out.indexOf(clean) === -1) out.push(clean);
       });
+      return out;
+    }
+
+    const tokens = str.split(/\s+/).filter(Boolean);
+    let combos = [[]];
+    for (let t = 0; t < tokens.length; t++) {
+      const token = tokens[t];
+      if (token.indexOf("/") !== -1) {
+        const choices = token.split("/").map(function(p) { return toNFC(p).trim(); }).filter(Boolean);
+        if (choices.length > 0) {
+          const next = [];
+          for (let i = 0; i < combos.length && next.length < 8; i++) {
+            for (let j = 0; j < choices.length && next.length < 8; j++) {
+              next.push(combos[i].concat([choices[j]]));
+            }
+          }
+          combos = next;
+          continue;
+        }
+      }
+      for (let i = 0; i < combos.length; i++) {
+        combos[i].push(token);
+      }
+    }
+    for (let i = 0; i < combos.length; i++) {
+      const phrase = combos[i].join(" ");
+      if (phrase && out.indexOf(phrase) === -1) out.push(phrase);
     }
     return out;
   }
@@ -1525,6 +1584,8 @@
     }
     const trStatus = document.getElementById("trStatus");
     if (trStatus) trStatus.textContent = state.addTranslating ? "Переклад..." : "";
+    const trBtn = document.getElementById("addTranslateBtn");
+    if (trBtn) trBtn.disabled = !state.addTerm.trim() || state.addTranslating;
     const chipsWrap = document.getElementById("altChips");
     if (chipsWrap) {
       chipsWrap.innerHTML = state.addAlternatives.map(function(alt, idx) {
@@ -1557,11 +1618,11 @@
     return '<div class="card">' +
       '<div class="pill-row">' + langBtns + '</div>' +
       '<label class="field-label"><span>Слово або фраза</span><span id="trStatus" class="muted"></span></label>' +
-      '<input id="addTerm" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" placeholder="' + esc(cfg.termPlaceholder) + '" value="' + esc(state.addTerm) + '" oninput="onAddTermInput(this.value)">' +
+      '<input id="addTerm" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" enterkeyhint="go" placeholder="' + esc(cfg.termPlaceholder) + '" value="' + esc(state.addTerm) + '" oninput="onAddTermInput(this.value)" onkeydown="onAddTermKeyDown(event)">' +
       '<div id="addAccentWrap" class="accent-bar" style="display:' + (cfg.diacritics.length > 0 ? "flex" : "none") + '">' + accentsHTML + '</div>' +
       '<div id="dupWarning">' + (initDup ? '<div class="warn-box">Таке слово вже є у словнику: ' + esc(initDup.term) + ' — ' + esc(initDup.translationUA) + '</div>' : '') + '</div>' +
-      '<label class="field-label"><span>🇺🇦 Переклад українською</span><button type="button" class="btn btn-secondary btn-sm" onclick="triggerTranslateNow(true)">Автопереклад</button></label>' +
-      '<input id="addUA" type="text" placeholder="Автоматично або вручну" value="' + esc(state.addUA) + '" oninput="onAddUAInput(this.value)">' +
+      '<label class="field-label"><span>🇺🇦 Переклад українською</span><button id="addTranslateBtn" type="button" class="btn btn-secondary btn-sm" onclick="triggerTranslateNow(true)" ' + (!state.addTerm.trim() || state.addTranslating ? "disabled" : "") + '>Перекласти</button></label>' +
+      '<input id="addUA" type="text" placeholder="Натисніть «Перекласти» або введіть вручну" value="' + esc(state.addUA) + '" oninput="onAddUAInput(this.value)" onkeydown="onAddUAKeyDown(event)">' +
       '<div id="altChips" class="chips"></div>' +
       '<div id="addENWrap" style="display:' + (cfg.supportsEnglishHint ? "block" : "none") + '">' +
       '<label class="field-label"><span>🇬🇧 Підказка англійською (необов’язково)</span></label>' +
@@ -2205,12 +2266,21 @@
   window.setAddLang = function(lang) {
     state.addLang = lang;
     state.addLangLocked = true;
+    state.translateReqId++;
+    state.addTranslating = false;
     if (!langCfg(lang).supportsEnglishHint) state.addEN = "";
+    if (state.addLastTranslatedTerm && !state.addUserEditedUA) {
+      state.addUA = "";
+      state.addAlternatives = [];
+      state.addEN = "";
+      state.addLastTranslatedTerm = "";
+    }
     render();
-    if (state.addTerm.trim()) window.triggerTranslateNow(false);
   };
   window.onAddTermInput = function(val) {
     state.addTerm = val;
+    state.translateReqId++;
+    state.addTranslating = false;
     if (!val.trim()) {
       state.addUA = "";
       state.addEN = "";
@@ -2218,14 +2288,27 @@
       state.addLangLocked = false;
       state.addUserEditedUA = false;
       state.addUserEditedEN = false;
-      state.addTranslating = false;
+      state.addLastTranslatedTerm = "";
       renderAddDynamicFields();
       return;
+    }
+    if (state.addLastTranslatedTerm && normalizeText(val) !== normalizeText(state.addLastTranslatedTerm)) {
+      if (!state.addUserEditedUA) {
+        state.addUA = "";
+        state.addAlternatives = [];
+      }
+      if (!state.addUserEditedEN) {
+        state.addEN = "";
+      }
+      state.addLastTranslatedTerm = "";
     }
     if (!state.addLangLocked) {
       const detected = detectLang(val, state.addLang);
       if (detected !== state.addLang) {
         state.addLang = detected;
+        if (!langCfg(detected).supportsEnglishHint && !state.addUserEditedEN) {
+          state.addEN = "";
+        }
         const btns = document.querySelectorAll("#app .card .pill-row .pill");
         LANG_KEYS.forEach(function(k, i) {
           if (btns[i]) btns[i].classList.toggle("active", detected === k);
@@ -2233,8 +2316,33 @@
       }
     }
     renderAddDynamicFields();
-    clearTimeout(state.translateTimer);
-    state.translateTimer = setTimeout(function() { window.triggerTranslateNow(false); }, 420);
+  };
+  window.onAddTermKeyDown = function(e) {
+    if (!e || e.key !== "Enter") return;
+    if (e.preventDefault) e.preventDefault();
+    const termEl = document.getElementById("addTerm");
+    if (termEl) state.addTerm = termEl.value;
+    const clean = toNFC(state.addTerm).trim();
+    if (!clean) return;
+    const dup = findDuplicate(clean, state.addLang);
+    if (dup) {
+      toast("Таке слово вже є у словнику");
+      return;
+    }
+    const uaEl = document.getElementById("addUA");
+    const currentUA = toNFC(uaEl ? uaEl.value : state.addUA).trim();
+    if (currentUA) {
+      window.saveNewCard();
+    } else if (!state.addTranslating) {
+      window.triggerTranslateNow(true);
+    }
+  };
+  window.onAddUAKeyDown = function(e) {
+    if (!e || e.key !== "Enter") return;
+    if (e.preventDefault) e.preventDefault();
+    if (toNFC(state.addTerm).trim() && toNFC(state.addUA).trim()) {
+      window.saveNewCard();
+    }
   };
   window.onAddUAInput = function(val) {
     state.addUA = val;
@@ -2255,7 +2363,7 @@
   };
   window.triggerTranslateNow = function(force) {
     const q = state.addTerm.trim();
-    if (!q) return;
+    if (!q || q.length > 500) return;
     if (force) {
       state.addUserEditedUA = false;
       state.addUserEditedEN = false;
@@ -2367,6 +2475,7 @@
     state.addUserEditedUA = false;
     state.addUserEditedEN = false;
     state.addTranslating = false;
+    state.addLastTranslatedTerm = "";
     refreshStudyQueue();
     saveState(120);
     toast("Збережено ✓");
@@ -2403,7 +2512,7 @@
       state.studyQueue.push(updated.id);
     }
     state.studyRevealed = false;
-    saveState(state.studyQueue.length === 0 ? 120 : 2500);
+    saveState((PLATFORM === "android" || state.studyQueue.length === 0) ? 120 : 2500);
     render();
   };
   window.startCram = function() {
@@ -2528,10 +2637,11 @@
     const el = document.getElementById("spellInput");
     if (el) state.spellInput = el.value;
     if (!toNFC(state.spellInput).trim()) return;
-    const syns = state.spellMode === "meaning"
+    const targetUA = normalizeText(card.translationUA);
+    const syns = (state.spellMode === "meaning" && targetUA !== "")
       ? state.cards.filter(function(c) {
           return c.id !== card.id && c.language === card.language &&
-            normalizeText(c.translationUA) === normalizeText(card.translationUA);
+            normalizeText(c.translationUA) === targetUA;
         }).map(function(c) { return c.term; })
       : [];
     const res = checkSpelling(card.term, state.spellInput, card.language, syns);

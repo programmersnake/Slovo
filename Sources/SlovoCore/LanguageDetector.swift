@@ -17,7 +17,7 @@ public enum LanguageDetector {
         let lower = trimmed.lowercased()
 
         // 2. Language-specific articles / clitics / prefixes
-        for lang in StudyLanguage.allCases where !lang.detectorUniqueCharacters.isEmpty {
+        for lang in StudyLanguage.allCases where !lang.detectorPrefixes.isEmpty {
             for prefix in lang.detectorPrefixes where lower.hasPrefix(prefix) {
                 return lang
             }

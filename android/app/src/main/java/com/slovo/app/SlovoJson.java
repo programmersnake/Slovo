@@ -11,6 +11,8 @@ import java.util.TreeMap;
  * Compatible with pure Java 11 SE and Android SDK without external libraries.
  */
 public final class SlovoJson {
+    public static final int MAX_DEPTH = 64;
+
     private final String src;
     private int pos;
 
@@ -25,7 +27,7 @@ public final class SlovoJson {
         }
         SlovoJson parser = new SlovoJson(json);
         parser.skipWhitespace();
-        Object value = parser.parseValue();
+        Object value = parser.parseValue(0);
         parser.skipWhitespace();
         if (parser.pos != parser.src.length()) {
             throw new IllegalArgumentException("Unexpected trailing character at index " + parser.pos);
@@ -45,14 +47,17 @@ public final class SlovoJson {
         return sb.toString();
     }
 
-    private Object parseValue() {
+    private Object parseValue(int depth) {
+        if (depth > MAX_DEPTH) {
+            throw new IllegalArgumentException("JSON nesting exceeds max depth " + MAX_DEPTH);
+        }
         skipWhitespace();
         if (pos >= src.length()) {
             throw new IllegalArgumentException("Unexpected end of JSON input");
         }
         char ch = src.charAt(pos);
-        if (ch == '{') return parseObject();
-        if (ch == '[') return parseArray();
+        if (ch == '{') return parseObject(depth + 1);
+        if (ch == '[') return parseArray(depth + 1);
         if (ch == '"') return parseString();
         if (ch == 't') return parseLiteral("true", Boolean.TRUE);
         if (ch == 'f') return parseLiteral("false", Boolean.FALSE);
@@ -61,7 +66,7 @@ public final class SlovoJson {
         throw new IllegalArgumentException("Unexpected character '" + ch + "' at index " + pos);
     }
 
-    private Map<String, Object> parseObject() {
+    private Map<String, Object> parseObject(int depth) {
         Map<String, Object> map = new LinkedHashMap<>();
         pos++; // skip '{'
         skipWhitespace();
@@ -80,7 +85,7 @@ public final class SlovoJson {
                 throw new IllegalArgumentException("Expected ':' after key at index " + pos);
             }
             pos++;
-            Object value = parseValue();
+            Object value = parseValue(depth);
             map.put(key, value);
             skipWhitespace();
             if (pos >= src.length()) {
@@ -96,7 +101,7 @@ public final class SlovoJson {
         }
     }
 
-    private List<Object> parseArray() {
+    private List<Object> parseArray(int depth) {
         List<Object> list = new ArrayList<>();
         pos++; // skip '['
         skipWhitespace();
@@ -105,7 +110,7 @@ public final class SlovoJson {
             return list;
         }
         while (true) {
-            list.add(parseValue());
+            list.add(parseValue(depth));
             skipWhitespace();
             if (pos >= src.length()) {
                 throw new IllegalArgumentException("Unterminated JSON array");
@@ -298,6 +303,8 @@ public final class SlovoJson {
                 case '\n': sb.append("\\n"); break;
                 case '\r': sb.append("\\r"); break;
                 case '\t': sb.append("\\t"); break;
+                case '\u2028': sb.append("\\u2028"); break;
+                case '\u2029': sb.append("\\u2029"); break;
                 default:
                     if (ch < 0x20) {
                         sb.append(String.format("\\u%04x", (int) ch));

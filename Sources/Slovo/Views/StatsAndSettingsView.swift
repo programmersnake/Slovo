@@ -206,11 +206,13 @@ struct SettingsView: View {
            let text = try? String(contentsOf: bundleURL, encoding: .utf8) {
             return text
         }
+        #if DEBUG
         let devFallback = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("ios-scriptable/Slovo.js")
         if let text = try? String(contentsOf: devFallback, encoding: .utf8) {
             return text
         }
+        #endif
         return nil
     }
 

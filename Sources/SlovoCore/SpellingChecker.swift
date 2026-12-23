@@ -105,13 +105,50 @@ public enum SpellingChecker {
 
     private static func expandSlashVariants(_ term: String) -> [String] {
         var variants: [String] = [term]
-        if term.contains("/") {
+        guard term.contains("/") else { return variants }
+
+        let hasSpacedSlash = term.range(of: #"\s+/\s*|\s*/\s+"#, options: .regularExpression) != nil
+        if hasSpacedSlash {
             let parts = term
                 .split(separator: "/")
                 .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
             for part in parts where !variants.contains(part) {
                 variants.append(part)
+            }
+            return variants
+        }
+
+        // Inline word-level alternatives (e.g. "il/elle a faim", "je suis prêt/prête")
+        let tokens = term.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        var combos: [[String]] = [[]]
+        for token in tokens {
+            if token.contains("/") {
+                let choices = token
+                    .split(separator: "/")
+                    .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                if !choices.isEmpty {
+                    var next: [[String]] = []
+                    for prefix in combos {
+                        for choice in choices {
+                            next.append(prefix + [choice])
+                            if next.count >= 8 { break }
+                        }
+                        if next.count >= 8 { break }
+                    }
+                    combos = next
+                    continue
+                }
+            }
+            for i in combos.indices {
+                combos[i].append(token)
+            }
+        }
+        for combo in combos {
+            let phrase = combo.joined(separator: " ")
+            if !phrase.isEmpty && !variants.contains(phrase) {
+                variants.append(phrase)
             }
         }
         return variants

@@ -166,6 +166,10 @@ async function fetchMyMemory(text, src, dst) {
   return { text: textOut, alternatives: [] };
 }
 
+function isSafeForMyMemory(text) {
+  return text.length <= 80 && !/[\r\n]/.test(text) && text.indexOf("://") === -1;
+}
+
 async function translatePair(text, src, dst) {
   try {
     const res = await fetchGoogleTranslate(text, src, dst);
@@ -173,6 +177,7 @@ async function translatePair(text, src, dst) {
   } catch (e) {
     // Fallback below
   }
+  if (!isSafeForMyMemory(text)) return null;
   try {
     return await fetchMyMemory(text, src, dst);
   } catch (e) {
@@ -182,7 +187,7 @@ async function translatePair(text, src, dst) {
 
 async function performTranslation(text, lang, wantsEnglishHint) {
   const clean = (text || "").trim();
-  if (!clean) return { ok: false };
+  if (!clean || clean.length > 500) return { ok: false };
   const src = String(lang || "fr").toLowerCase();
 
   if (wantsEnglishHint) {
@@ -212,11 +217,202 @@ async function performTranslation(text, lang, wantsEnglishHint) {
 
 const MOBILE_HTML_TEMPLATE = /*__MOBILE_HTML_JSON__*/ "";
 
-function buildHTML(initialPayload) {
-  const safeEmbeddedJSON = JSON.stringify(initialPayload)
+function safeJsJson(value) {
+  return JSON.stringify(value)
     .replace(/</g, "\\u003c")
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
+}
+
+function studyDayStartMs(ms) {
+  const d = new Date(ms);
+  if (d.getHours() < 4) {
+    d.setDate(d.getDate() - 1);
+  }
+  d.setHours(4, 0, 0, 0);
+  return d.getTime();
+}
+
+function studyDayKeyFromMs(ms) {
+  const d = new Date(studyDayStartMs(ms));
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return y + "-" + m + "-" + day;
+}
+
+function normalizeComparableTerm(str) {
+  return String(str == null ? "" : str)
+    .normalize("NFC")
+    .replace(/[\u2019\u2018\u02bc`]/g, "'")
+    .trim()
+    .replace(/\s*\([^)]*\)\s*$/, "")
+    .replace(/[.,!?;:"“”„«»…¡¿()\[\]\-–—]/g, " ")
+    .split(/\s+/)
+    .map(function(t) { return t.replace(/^'+|'+$/g, ""); })
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+}
+
+function mergePayloadsLWW(diskRaw, uiRaw, fallbackSettings) {
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const disk = normalizePayload(diskRaw);
+  const ui = normalizePayload(uiRaw);
+
+  const tombstones = {};
+  function addTombstone(id, tsMs) {
+    const cleanId = String(id || "").trim();
+    if (!cleanId) return;
+    if (tombstones[cleanId] === undefined || tsMs > tombstones[cleanId]) {
+      tombstones[cleanId] = tsMs;
+    }
+  }
+  [disk, ui].forEach(function(p) {
+    const fallbackMs = Date.parse(p.serverTimestamp || "") || nowMs;
+    (Array.isArray(p.deletedCards) ? p.deletedCards : []).forEach(function(rec) {
+      if (!rec || typeof rec !== "object") return;
+      const parsed = Date.parse(rec.deletedAt || "");
+      addTombstone(rec.id, Number.isFinite(parsed) ? parsed : fallbackMs);
+    });
+    (Array.isArray(p.deletedCardIDs) ? p.deletedCardIDs : []).forEach(function(rawId) {
+      addTombstone(rawId, fallbackMs);
+    });
+  });
+
+  const tombstoneCutoff = nowMs - 90 * 86400 * 1000;
+  function pruneTombstones() {
+    const activeIds = Object.keys(tombstones)
+      .filter(function(id) { return tombstones[id] >= tombstoneCutoff; })
+      .sort(function(a, b) {
+        if (tombstones[b] !== tombstones[a]) return tombstones[b] - tombstones[a];
+        return a < b ? -1 : (a > b ? 1 : 0);
+      })
+      .slice(0, 500);
+    const activeSet = new Set(activeIds);
+    return {
+      set: activeSet,
+      records: activeIds.map(function(id) { return { id: id, deletedAt: new Date(tombstones[id]).toISOString() }; })
+    };
+  }
+
+  let pruned = pruneTombstones();
+  const byId = {};
+  const termKeyToId = {};
+
+  function cardPreferred(cand, prev) {
+    const cr = Number(cand.reviewCount) || 0;
+    const pr = Number(prev.reviewCount) || 0;
+    if (cr !== pr) return cr > pr;
+    return (Date.parse(cand.updatedAt || "") || 0) > (Date.parse(prev.updatedAt || "") || 0);
+  }
+
+  disk.cards.forEach(function(c) {
+    if (!c || typeof c !== "object") return;
+    const id = String(c.id || "").trim();
+    if (!id || pruned.set.has(id)) return;
+    const norm = normalizeComparableTerm(c.term);
+    const key = norm ? ((c.language || "fr") + "::" + norm) : "";
+    if (key && termKeyToId[key] && byId[termKeyToId[key]]) {
+      const existingId = termKeyToId[key];
+      if (existingId !== id) addTombstone(id, nowMs);
+      if (cardPreferred(c, byId[existingId])) {
+        byId[existingId] = Object.assign({}, c, { id: existingId });
+      }
+      return;
+    }
+    byId[id] = c;
+    if (key) termKeyToId[key] = id;
+  });
+
+  ui.cards.forEach(function(remote) {
+    if (!remote || typeof remote !== "object") return;
+    const id = String(remote.id || "").trim();
+    if (!id || pruned.set.has(id)) return;
+    const norm = normalizeComparableTerm(remote.term);
+    const key = norm ? ((remote.language || "fr") + "::" + norm) : "";
+    let targetId = id;
+    if (!byId[targetId] && key && termKeyToId[key]) {
+      targetId = termKeyToId[key];
+      if (targetId !== id) addTombstone(id, nowMs);
+    }
+    if (byId[targetId]) {
+      const remoteTs = Date.parse(remote.updatedAt || "") || 0;
+      const localTs = Date.parse(byId[targetId].updatedAt || "") || 0;
+      if (remoteTs >= localTs) {
+        byId[targetId] = Object.assign({}, remote, { id: targetId });
+        if (key) termKeyToId[key] = targetId;
+      }
+    } else {
+      byId[targetId] = remote;
+      if (key) termKeyToId[key] = targetId;
+    }
+  });
+
+  pruned = pruneTombstones();
+  const mergedCards = Object.keys(byId)
+    .map(function(id) { return byId[id]; })
+    .filter(function(c) { return !pruned.set.has(String(c.id || "")); })
+    .sort(function(a, b) {
+      return (Date.parse(b.createdAt || "") || 0) - (Date.parse(a.createdAt || "") || 0);
+    });
+
+  const logsById = {};
+  [disk.reviewLogs, ui.reviewLogs].forEach(function(arr) {
+    (Array.isArray(arr) ? arr : []).forEach(function(l) {
+      if (!l || typeof l !== "object") return;
+      const ts = Date.parse(l.timestamp || "");
+      if (!Number.isFinite(ts)) return;
+      const key = String(l.id || (l.cardId + "::" + l.timestamp));
+      logsById[key] = l;
+    });
+  });
+
+  const cutoffDate = new Date(studyDayStartMs(nowMs));
+  cutoffDate.setDate(cutoffDate.getDate() - 14);
+  const cutoffMs = cutoffDate.getTime();
+  const keptLogs = [];
+  const oldCounts = {};
+  Object.keys(logsById).forEach(function(k) {
+    const l = logsById[k];
+    const ts = Date.parse(l.timestamp || "");
+    if (studyDayStartMs(ts) < cutoffMs) {
+      const dayKey = studyDayKeyFromMs(ts);
+      oldCounts[dayKey] = (oldCounts[dayKey] || 0) + 1;
+    } else {
+      keptLogs.push(l);
+    }
+  });
+  keptLogs.sort(function(a, b) {
+    return (Date.parse(a.timestamp || "") || 0) - (Date.parse(b.timestamp || "") || 0);
+  });
+
+  const daily = {};
+  [disk.dailyReviewCounts, ui.dailyReviewCounts, oldCounts].forEach(function(srcMap) {
+    if (!srcMap || typeof srcMap !== "object" || Array.isArray(srcMap)) return;
+    Object.keys(srcMap).forEach(function(dayKey) {
+      const c = Number(srcMap[dayKey]) || 0;
+      if (dayKey && c > 0) daily[dayKey] = Math.max(daily[dayKey] || 0, Math.floor(c));
+    });
+  });
+  const sortedDaily = {};
+  Object.keys(daily).sort().forEach(function(dayKey) {
+    sortedDaily[dayKey] = daily[dayKey];
+  });
+
+  return {
+    cards: mergedCards,
+    deletedCards: pruned.records,
+    reviewLogs: keptLogs,
+    dailyReviewCounts: sortedDaily,
+    settings: ui.settings || disk.settings || fallbackSettings || null,
+    serverTimestamp: nowIso
+  };
+}
+
+function buildHTML(initialPayload) {
+  const safeEmbeddedJSON = safeJsJson(initialPayload);
 
   return MOBILE_HTML_TEMPLATE.replace("/*__SLOVO_BOOT__*/", function() {
     return "window.__SLOVO_INITIAL_PAYLOAD__ = " + safeEmbeddedJSON + ";";
@@ -271,7 +467,7 @@ async function main() {
   let isSaving = false;
   let saveQueued = false;
   let hadCardsOnDisk = initialPayload.cards.length > 0;
-  let didCheckBackup = false;
+  let lastCheckedBackupName = "";
 
   async function saveFromWebView() {
     if (isSaving) {
@@ -282,19 +478,38 @@ async function main() {
     try {
       const jsonStr = await wv.evaluateJavaScript("window.__exportPayloadJSON()");
       if (jsonStr && typeof jsonStr === "string") {
-        const parsed = normalizePayload(JSON.parse(jsonStr));
-        if (preservedSettings && !parsed.settings) {
-          parsed.settings = preservedSettings;
-        } else if (parsed.settings) {
-          preservedSettings = parsed.settings;
+        const uiParsed = normalizePayload(JSON.parse(jsonStr));
+        let diskRaw = null;
+        if (fm.fileExists(filePath)) {
+          try {
+            const diskText = fm.readString(filePath);
+            if (diskText && diskText.trim()) {
+              diskRaw = JSON.parse(diskText);
+            }
+          } catch (readErr) {
+            try {
+              const corruptPath = fm.joinPath(dirPath, "words.corrupt_" + Math.floor(Date.now() / 1000) + ".json");
+              const rawText = fm.readString(filePath);
+              if (rawText && rawText.trim()) fm.writeString(corruptPath, rawText);
+            } catch (qErr) {}
+          }
         }
-        if (hadCardsOnDisk && !didCheckBackup) {
+        const merged = diskRaw
+          ? mergePayloadsLWW(diskRaw, uiParsed, preservedSettings)
+          : Object.assign({}, uiParsed, {
+              settings: uiParsed.settings || preservedSettings || null,
+              serverTimestamp: new Date().toISOString()
+            });
+        if (merged.settings) {
+          preservedSettings = merged.settings;
+        }
+        const todayBackupName = backupFilenameForDate(new Date());
+        if (hadCardsOnDisk && lastCheckedBackupName !== todayBackupName) {
           rotateDailyBackupIfNeeded(fm, dirPath, filePath);
-          didCheckBackup = true;
+          lastCheckedBackupName = todayBackupName;
         }
-        parsed.serverTimestamp = new Date().toISOString();
-        fm.writeString(filePath, JSON.stringify(parsed, null, 2));
-        if (parsed.cards.length > 0) {
+        fm.writeString(filePath, JSON.stringify(merged, null, 2));
+        if (merged.cards.length > 0) {
           hadCardsOnDisk = true;
         }
       }
@@ -319,7 +534,7 @@ async function main() {
     const result = await performTranslation(q, lang, wantsHint);
     result.id = id;
     try {
-      await wv.evaluateJavaScript("window.__onTranslateResult(" + JSON.stringify(result) + ")");
+      await wv.evaluateJavaScript("window.__onTranslateResult(" + safeJsJson(result) + ")");
     } catch (e) {
       console.error("Translate callback failed: " + e);
     }
@@ -335,13 +550,19 @@ async function main() {
       handleTranslate(url);
       return false;
     }
-    return true;
+    return url === "" || url.startsWith("about:");
   };
 
   const html = buildHTML(initialPayload);
   await wv.loadHTML(html);
   await wv.present(true);
-  await saveFromWebView();
+  let dirty = false;
+  try {
+    dirty = Boolean(await wv.evaluateJavaScript("Boolean(window.__isSaveDirty && window.__isSaveDirty())"));
+  } catch (e) {}
+  if (dirty || saveQueued) {
+    await saveFromWebView();
+  }
 }
 
 main();
