@@ -60,6 +60,7 @@ flowchart LR
 | [SpacedRepetition.swift](../Sources/SlovoCore/SpacedRepetition.swift) | SM-2 scheduler with `04:00` local study-day cutoff (`studyDayStart`, `nextStudyDayDueDate`, `formatInterval`). |
 | [SpellingChecker.swift](../Sources/SlovoCore/SpellingChecker.swift) | Unicode `NFC` normalization, 3-level grading (`exact` / `nearMatch` / `incorrect`), article stripping driven by `StudyLanguage.articlePrefixes`, character diff, and masked hints. |
 | [GameEngine.swift](../Sources/SlovoCore/GameEngine.swift) | Round generator strictly using the user's real cards (`makeChoiceQuestion` returns `nil` below 4 cards) and weak-word priority (`practicePriority`, `selectPracticeRound`, `makeMatchCards`). |
+| [StudyAnalytics.swift](../Sources/SlovoCore/StudyAnalytics.swift) | Pure analytics engine computing Monday-aligned activity heatmaps, maturity-stage breakdowns, and 7-day review forecasts from `reviewLogs` + `dailyReviewCounts`. |
 | [LanguageDetector.swift](../Sources/SlovoCore/LanguageDetector.swift) | Data-driven language detection using `StudyLanguage` unique characters/prefixes plus `NLLanguageRecognizer`. |
 | [TranslationService.swift](../Sources/SlovoCore/TranslationService.swift) | On-demand translation via Google `gtx` (primary + up to 5 alternatives) with MyMemory fallback; runs an English bridge hint request when `source.supportsEnglishBridgeHint` is `true`. |
 | [SpeechService.swift](../Sources/SlovoCore/SpeechService.swift) | Offline TTS via `AVSpeechSynthesizer` selecting the highest-quality local voice for `language.preferredVoiceLocales`. |
@@ -76,14 +77,14 @@ flowchart LR
 | [FloatingQuickPanel.swift](../Sources/Slovo/FloatingQuickPanel.swift) | Transparent `NSPanel` subclass with `NSVisualEffectView` (`.popover`) and `Esc` dismissal. |
 | [Components.swift](../Sources/Slovo/Views/Components.swift) | Shared UI components: `PillSegmentedControl`, `DiacriticAccentBar`, `TagPickerBar`, and `TagFilterMenu`. |
 | [HostingWindowFinder.swift](../Sources/Slovo/Views/HostingWindowFinder.swift) | `SidebarVisualEffectView` and parent `NSWindow` lookup for safe key-event scoping. |
-| [MainWorkspaceView.swift](../Sources/Slovo/Views/MainWorkspaceView.swift) | 4-tab workspace (`Study`, `Games`, `Dictionary`, `Settings`) built with `HStack` + sidebar visual effect. |
+| [MainWorkspaceView.swift](../Sources/Slovo/Views/MainWorkspaceView.swift) | 5-tab workspace (`Study`, `Games`, `Dictionary`, `Statistics`, `Settings`) built with `HStack` + sidebar visual effect. |
 | [MenuBarPopoverView.swift](../Sources/Slovo/Views/MenuBarPopoverView.swift) | Compact Menu Bar popover (`Add` / `Study`). |
 | [QuickAddView.swift](../Sources/Slovo/Views/QuickAddView.swift) | Clean-input Quick Add form (no clipboard auto-read), on-demand translation («Перекласти» button or two-step Return), duplicate detection, optional example and tags. |
 | [StudySessionView.swift](../Sources/Slovo/Views/StudySessionView.swift) | SM-2 flashcards (`Foreign → UA` / `UA → Foreign`), `Space`/`1–4`/`R` shortcuts, leech badge, tag filter, and cram mode. |
 | [GamesArcadeView.swift](../Sources/Slovo/Views/GamesArcadeView.swift) | Non-SRS practice rounds prioritizing weak words: *Pairs*, *4-Option Choice*, and *Spelling* (by meaning or audio). |
-| [DictionaryListView.swift](../Sources/Slovo/Views/DictionaryListView.swift) | Summary strip, NFC-aware search (including `#tag`), language/stage/leech/tag filters, editor trigger, and JSON/TSV Import & Export menus. |
+| [DictionaryListView.swift](../Sources/Slovo/Views/DictionaryListView.swift) | Summary strip, NFC-aware search (including `#tag`), sort selector, language/stage/leech/tag filters, French gender badges (`m.` / `f.`), editor trigger, and JSON/TSV Import & Export menus. |
 | [CardEditorSheet.swift](../Sources/Slovo/Views/CardEditorSheet.swift) | Modal card editor with on-demand translation and `TagPickerBar`. |
-| [StatsAndSettingsView.swift](../Sources/Slovo/Views/StatsAndSettingsView.swift) | Settings for hotkey, default language, card direction, audio, folder/iCloud Drive switching, and one-click `Slovo.js` installation for Scriptable. |
+| [StatsAndSettingsView.swift](../Sources/Slovo/Views/StatsAndSettingsView.swift) | `StatsDashboardView` (heatmap, stage bar, 7-day forecast) and `SettingsView` (hotkey, default language, daily new-card limit, 1-click backup preview/restore, folder/iCloud switching, `Slovo.js` install). |
 
 ### Shared Mobile UI, Clients, Tests & Scripts
 

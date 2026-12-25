@@ -28,6 +28,8 @@ struct MainWorkspaceView: View {
                     GamesArcadeView(store: store, speech: speech)
                 case .dictionary:
                     DictionaryListView(store: store, speech: speech)
+                case .stats:
+                    StatsDashboardView(store: store)
                 case .settings:
                     SettingsView(store: store)
                 }
