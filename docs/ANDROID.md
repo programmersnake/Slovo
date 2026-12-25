@@ -20,6 +20,7 @@ When running inside Android, `mobile-web/index.html` detects `window.SlovoAndroi
 
 - `readDatabaseJson()` → loads normalized `words.json` (or empty payload on first launch).
 - `saveDatabaseJson(json)` → validates, normalizes (`NFC`, tags, `settings: null`), rotates daily backup, and writes atomically.
+- `getDailyNewLimit()` / `setDailyNewLimit(limit)` → persists the daily new-card limit in native Android `SharedPreferences` (`slovo_prefs`) so `words.json` keeps `settings: null`.
 - `speak(text, localeTag, slow)` → native `TextToSpeech` (`0.92f` normal, `0.32f` slow).
 - `translateAsync(lang, wantsEnglishHint, reqId, query)` → off-thread translation returning to `window.__onTranslateResult(...)`.
 - `requestImportFile()` / `requestExportFile(format)` → Android Storage Access Framework (`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT`), returning results via `window.__onAndroidImportComplete(...)` / `window.__onAndroidExportComplete(...)`.

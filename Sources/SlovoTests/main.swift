@@ -791,9 +791,12 @@ func runAllTests() async {
         globalThis.__savedCount = 0;
         globalThis.__translateCalls = 0;
         globalThis.__lastTranslateId = 0;
+        globalThis.__dailyNewLimit = 20;
         globalThis.SlovoAndroid = {
           readDatabaseJson: function() { return JSON.stringify({ cards: [], deletedCardIDs: [], reviewLogs: [], settings: null }); },
           saveDatabaseJson: function(s) { globalThis.__savedCount++; return true; },
+          getDailyNewLimit: function() { return globalThis.__dailyNewLimit; },
+          setDailyNewLimit: function(n) { globalThis.__dailyNewLimit = n; },
           speak: function() {},
           translateAsync: function(lang, wantsHint, reqId, query) { globalThis.__translateCalls++; globalThis.__lastTranslateId = reqId; },
           requestImportFile: function() {},
@@ -968,6 +971,15 @@ func runAllTests() async {
           var afterTwoEnter = JSON.parse(window.__exportPayloadJSON()).cards;
           if (!afterTwoEnter.some(function(c) { return c.term === "chaton" && c.translationUA === "кошеня"; })) {
             errors.push("Second Enter with translation present must save the card");
+          }
+          // Verify daily new-card limit persists to native Android bridge while keeping settings: null
+          window.setDailyNewLimit("10");
+          if (globalThis.__dailyNewLimit !== 10) {
+            errors.push("Android setDailyNewLimit must persist to SlovoAndroid bridge");
+          }
+          var exportedAfterLimit = JSON.parse(window.__exportPayloadJSON());
+          if (exportedAfterLimit.settings !== null) {
+            errors.push("Android export must keep settings: null after changing daily new limit");
           }
           return JSON.stringify(errors);
         })();
@@ -1545,9 +1557,9 @@ func runAllTests() async {
         globalThis.__els = {};
         globalThis.__ls = {};
         globalThis.localStorage = {
-          getItem: function(k) { return globalThis.__ls[k] !== undefined ? globalThis.__ls[k] : null; },
-          setItem: function(k, v) { globalThis.__ls[k] = String(v); },
-          removeItem: function(k) { delete globalThis.__ls[k]; }
+          getItem: function() { throw new Error("SecurityError"); },
+          setItem: function() { throw new Error("SecurityError"); },
+          removeItem: function() { throw new Error("SecurityError"); }
         };
         globalThis.setTimeout = function() { return 0; };
         globalThis.clearTimeout = function() {};
@@ -1603,6 +1615,17 @@ func runAllTests() async {
             errors.push("French article game must be completely removed from Games tab");
           }
           var samples = [statsHTML, gamesHTML, document.getElementById("app").innerHTML];
+          // Verify daily limit works on iOS Scriptable even when localStorage throws SecurityError and settings === null
+          window.switchTab("dict");
+          window.setDailyNewLimit("5");
+          var expIOS = JSON.parse(window.__exportPayloadJSON());
+          if (!expIOS.settings || expIOS.settings.dailyNewCardsLimit !== 5) {
+            errors.push("iOS Scriptable setDailyNewLimit must persist into settings.dailyNewCardsLimit even without localStorage");
+          }
+          var statsAfterLimit = document.getElementById("app").innerHTML;
+          if (!statsAfterLimit.includes('value="5" selected')) {
+            errors.push("Daily limit select must retain value 5 when localStorage is unavailable");
+          }
           var attrRx = /\bon(?:click|input|keydown|change)\s*=\s*"([^"]*)"/g;
           var callRx = /\b([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(/g;
           var allowed = { "if": true, "encodeURIComponent": true, "String": true };
