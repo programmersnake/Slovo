@@ -918,12 +918,33 @@
   );
   const INITIAL_HISTORY = compactReviewHistory(INITIAL.reviewLogs, INITIAL.dailyReviewCounts, BOOT_NOW_MS);
 
+  function resolveInitialDailyNewLimit(settings) {
+    if (settings && typeof settings.dailyNewCardsLimit === "number" && settings.dailyNewCardsLimit >= 0) {
+      return Math.floor(settings.dailyNewCardsLimit);
+    }
+    if (ANDROID && typeof ANDROID.getDailyNewLimit === "function") {
+      try {
+        const n = Number(ANDROID.getDailyNewLimit());
+        if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+      } catch (e) {}
+    }
+    try {
+      const saved = localStorage.getItem("slovo_daily_new_limit");
+      if (saved !== null && saved !== "") {
+        const n = parseInt(saved, 10);
+        if (Number.isFinite(n) && n >= 0) return n;
+      }
+    } catch (e) {}
+    return 20;
+  }
+
   const state = {
     cards: INITIAL_CARDS,
     deletedCards: INITIAL_DELETED_CARDS,
     reviewLogs: INITIAL_HISTORY.reviewLogs,
     dailyReviewCounts: INITIAL_HISTORY.dailyReviewCounts,
     settings: INITIAL.settings || null,
+    dailyNewLimit: resolveInitialDailyNewLimit(INITIAL.settings),
     tab: "add",
     langFilter: "all",
     tagFilter: "",
@@ -1520,17 +1541,9 @@
   }
 
   function getDailyNewLimit() {
-    if (state.settings && typeof state.settings.dailyNewCardsLimit === "number" && state.settings.dailyNewCardsLimit >= 0) {
-      return Math.floor(state.settings.dailyNewCardsLimit);
-    }
-    try {
-      const saved = localStorage.getItem("slovo_daily_new_limit");
-      if (saved !== null && saved !== "") {
-        const n = parseInt(saved, 10);
-        if (Number.isFinite(n) && n >= 0) return n;
-      }
-    } catch (e) {}
-    return 20;
+    return typeof state.dailyNewLimit === "number" && state.dailyNewLimit >= 0
+      ? Math.floor(state.dailyNewLimit)
+      : 20;
   }
 
   function todayNewCardsStudiedCount() {
@@ -2880,13 +2893,22 @@
     render();
   };
   window.setDailyNewLimit = function(val) {
-    const n = Math.max(0, parseInt(val, 10) || 0);
-    if (state.settings && typeof state.settings === "object") {
-      state.settings.dailyNewCardsLimit = n;
-      saveState(120);
+    const parsed = parseInt(val, 10);
+    const n = Number.isFinite(parsed) && parsed >= 0 ? parsed : 20;
+    state.dailyNewLimit = n;
+    if (ANDROID && typeof ANDROID.setDailyNewLimit === "function") {
+      try { ANDROID.setDailyNewLimit(n); } catch (e) {}
     } else {
+      if (!state.settings || typeof state.settings !== "object") {
+        state.settings = { dailyNewCardsLimit: n };
+      } else {
+        state.settings.dailyNewCardsLimit = n;
+      }
+      saveState(120);
       try { localStorage.setItem("slovo_daily_new_limit", String(n)); } catch (e) {}
     }
+    state.studyCram = false;
+    state.studyRevealed = false;
     refreshStudyQueue();
     render();
   };

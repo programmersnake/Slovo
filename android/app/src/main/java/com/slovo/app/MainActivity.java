@@ -374,6 +374,19 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         }
 
         @JavascriptInterface
+        public int getDailyNewLimit() {
+            return Math.max(0, getSharedPreferences("slovo_prefs", MODE_PRIVATE).getInt("daily_new_limit", 20));
+        }
+
+        @JavascriptInterface
+        public void setDailyNewLimit(int limit) {
+            getSharedPreferences("slovo_prefs", MODE_PRIVATE)
+                    .edit()
+                    .putInt("daily_new_limit", Math.max(0, limit))
+                    .apply();
+        }
+
+        @JavascriptInterface
         public void speak(String text, String localeTag, boolean slow) {
             runOnUiThread(() -> {
                 if (!ttsReady || tts == null || text == null || text.trim().isEmpty()) {

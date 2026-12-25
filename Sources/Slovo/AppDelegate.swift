@@ -358,8 +358,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if newSettings.hotKeyPreset != self.currentHotKeyPreset {
                     self.currentHotKeyPreset = newSettings.hotKeyPreset
                     self.hotKeyManager?.register(preset: newSettings.hotKeyPreset)
-                    self.updateStatusBadge()
                 }
+                self.updateStatusBadge()
+            }
+            .store(in: &cancellables)
+
+        store.$sessionExtraNewCards
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.updateStatusBadge()
             }
             .store(in: &cancellables)
     }
