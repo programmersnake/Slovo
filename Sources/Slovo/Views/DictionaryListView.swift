@@ -12,6 +12,7 @@ struct DictionaryListView: View {
     @State private var stageFilter: MaturityStage? = nil
     @State private var selectedTag: String? = nil
     @State private var onlyLeeches: Bool = false
+    @State private var sortOrder: DictionarySortOrder = .newest
     @State private var editingCard: WordCard? = nil
     @State private var isCreatingNew: Bool = false
     @State private var isManagingTags: Bool = false
@@ -23,7 +24,7 @@ struct DictionaryListView: View {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         let cleanTagQuery = query.hasPrefix("#") ? String(query.dropFirst()) : query
-        return store.cards.filter { card in
+        let filtered = store.cards.filter { card in
             if !languageFilter.matches(card.language) { return false }
             if !card.matchesTagFilter(selectedTag) { return false }
             if onlyLeeches && !card.isLeech { return false }
@@ -37,6 +38,7 @@ struct DictionaryListView: View {
             if !cleanTagQuery.isEmpty && card.tags.contains(where: { $0.lowercased().contains(cleanTagQuery) }) { return true }
             return false
         }
+        return DictionarySortOrder.sort(filtered, by: sortOrder)
     }
 
     var body: some View {
@@ -167,6 +169,25 @@ struct DictionaryListView: View {
                     onManageTags: { isManagingTags = true }
                 )
 
+                Menu {
+                    ForEach(DictionarySortOrder.allCases) { order in
+                        Button {
+                            sortOrder = order
+                        } label: {
+                            HStack {
+                                Text(order.rawValue)
+                                if sortOrder == order {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Label(sortOrder.rawValue, systemImage: "arrow.up.arrow.down")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+
                 Button {
                     isCreatingNew = true
                 } label: {
@@ -238,6 +259,16 @@ struct DictionaryListView: View {
                     Text(card.term)
                         .font(.system(size: 15, weight: .semibold))
                         .textSelection(.enabled)
+
+                    if let gender = card.frenchGender {
+                        Text(gender.shortBadge)
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background((gender == .masculine ? Color.blue : Color.pink).opacity(0.14), in: Capsule())
+                            .foregroundStyle(gender == .masculine ? Color.blue : Color.pink)
+                            .help(gender == .masculine ? "Чоловічий рід (le / un)" : "Жіночий рід (la / une)")
+                    }
 
                     if card.isDue() {
                         Text("До повторення")

@@ -1402,6 +1402,232 @@ func runAllTests() async {
         print("✓ Security, data-integrity & audit regression tests passed")
     }
 
+    // 13. Daily new-card limit, French gender/article game, StudyAnalytics, sorting & 1-click backup restore
+    do {
+        let cal = Calendar.current
+        let now = Date()
+
+        // 13a. Daily new-card limit (keeps ALL scheduled reviews unlimited, caps new cards)
+        let limDir = FileManager.default.temporaryDirectory.appendingPathComponent("SlovoTests-DailyLimit-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: limDir) }
+        let limStore = WordStore(directoryURL: limDir)
+        limStore.settings.dailyNewCardsLimit = 10
+
+        var addedNew: [WordCard] = []
+        for i in 1...25 {
+            addedNew.append(limStore.addCard(term: "word\(i)", translationUA: "слово\(i)", language: .english))
+        }
+        // Turn 3 cards into overdue scheduled reviews
+        for idx in 0..<3 {
+            var rev = addedNew[idx]
+            rev.reviewCount = 2
+            rev.repetition = 2
+            rev.intervalDays = 3
+            rev.dueDate = now.addingTimeInterval(-3600)
+            rev.lastReviewedAt = now.addingTimeInterval(-86_400 * 3)
+            _ = limStore.updateCard(rev)
+        }
+        // Remaining 22 are brand-new due cards; limit 10 -> 3 reviews + 10 new = 13 due, 12 queued
+        let checkNow = Date().addingTimeInterval(1)
+        assertEqual(limStore.dueCards(now: checkNow).count, 13, "Must show all 3 reviews + 10 new cards")
+        assertEqual(limStore.dueCount(now: checkNow), 13, "dueCount must match limited queue")
+        assertEqual(limStore.queuedNewCardsCount(now: checkNow), 12, "12 new cards must wait in queue")
+
+        // Grading 1 new card twice (Again + Good) counts as 1 unique new card studied today
+        let newCardID = addedNew[10].id
+        limStore.gradeCard(id: newCardID, grade: .again, mode: .flashcard, now: checkNow)
+        limStore.gradeCard(id: newCardID, grade: .good, mode: .flashcard, now: checkNow.addingTimeInterval(30))
+        assertEqual(limStore.todayNewCardsStudiedCount(now: checkNow), 1, "Double-grading same new card must count as 1 new card today")
+        assertEqual(limStore.remainingNewCardsQuota(now: checkNow), 9, "Quota must drop from 10 to 9")
+
+        // Bonus +10 unlocks 10 more
+        limStore.addExtraNewCardsForToday(10, now: checkNow)
+        assertEqual(limStore.remainingNewCardsQuota(now: checkNow), 19, "Bonus +10 must increase quota to 19")
+
+        // Limit 0 = unlimited
+        limStore.settings.dailyNewCardsLimit = 0
+        assertEqual(limStore.remainingNewCardsQuota(now: checkNow), nil, "0 must mean unlimited")
+        assertEqual(limStore.queuedNewCardsCount(now: checkNow), 0, "0 limit must queue 0 new cards")
+
+        // 13b. French gender detection & article (le/la) quiz
+        let frMasc1 = WordCard(term: "le croissant", translationUA: "круасан", language: .french)
+        let frMasc2 = WordCard(term: "un chat", translationUA: "кіт", language: .french)
+        let frFem1 = WordCard(term: "la boulangerie", translationUA: "пекарня", language: .french)
+        let frFem2 = WordCard(term: "une table", translationUA: "стіл", language: .french)
+        let frAmb1 = WordCard(term: "l'écureuil", translationUA: "білка", language: .french)
+        let frAmb2 = WordCard(term: "les amis", translationUA: "друзі", language: .french)
+        let frMarked = WordCard(term: "l'arbre (m)", translationUA: "дерево", language: .french)
+        let enWord = WordCard(term: "the table", translationUA: "стіл", language: .english)
+
+        assertEqual(frMasc1.frenchGender, .masculine)
+        assertEqual(frMasc2.frenchGender, .masculine)
+        assertEqual(frFem1.frenchGender, .feminine)
+        assertEqual(frFem2.frenchGender, .feminine)
+        assertEqual(frAmb1.frenchGender, nil, "Ambiguous l' without marker must be nil")
+        assertEqual(frAmb2.frenchGender, nil, "Ambiguous les without marker must be nil")
+        assertEqual(frMarked.frenchGender, .masculine, "Explicit (m) must detect masculine")
+        assertEqual(enWord.frenchGender, nil, "English cards must not show French gender")
+
+        // 13c. StudyAnalytics (heatmap, stage breakdown, 7-day forecast)
+        let todayStart = SpacedRepetition.studyDayStart(for: now, calendar: cal)
+        let oldKey = SpacedRepetition.studyDayKey(for: cal.date(byAdding: .day, value: -20, to: todayStart)!, calendar: cal)
+        let logToday = ReviewLogEntry(cardId: frMasc1.id, timestamp: now, grade: .good, mode: .flashcard)
+        let hm = StudyAnalytics.buildHeatmap(reviewLogs: [logToday], dailyReviewCounts: [oldKey: 12], weeks: 16, now: now, calendar: cal)
+        assertTrue(hm.first(where: { $0.id == oldKey })?.count == 12, "Heatmap must include compacted dailyReviewCounts")
+        assertTrue(hm.last?.count == 1, "Heatmap must include today's review log")
+        assertTrue(hm.first(where: { $0.id == oldKey })?.intensity == 2, "12 reviews must map to intensity 2")
+
+        let sNew = WordCard(term: "a", translationUA: "а", language: .english, dueDate: now, reviewCount: 0)
+        let sLearn = WordCard(term: "b", translationUA: "б", language: .english, intervalDays: 3, dueDate: cal.date(byAdding: .day, value: 2, to: todayStart)!.addingTimeInterval(3600), reviewCount: 1)
+        let sFam = WordCard(term: "c", translationUA: "в", language: .english, intervalDays: 10, dueDate: now.addingTimeInterval(-600), reviewCount: 3)
+        let sMast = WordCard(term: "d", translationUA: "г", language: .english, intervalDays: 30, dueDate: cal.date(byAdding: .day, value: 15, to: todayStart)!, reviewCount: 6)
+        let bd = StudyAnalytics.stageBreakdown(cards: [sNew, sLearn, sFam, sMast])
+        assertEqual(bd.newCount, 1)
+        assertEqual(bd.learningCount, 1)
+        assertEqual(bd.familiarCount, 1)
+        assertEqual(bd.masteredCount, 1)
+
+        let fc = StudyAnalytics.forecast(cards: [sNew, sLearn, sFam, sMast], days: 7, dailyNewLimit: 10, todayNewStudied: 0, now: now, calendar: cal)
+        assertEqual(fc[0].reviewCount, 1, "Day 0 must include overdue review sFam")
+        assertEqual(fc[0].newQueuedCount, 1, "Day 0 must include 1 queued new card")
+        assertEqual(fc[2].reviewCount, 1, "Day 2 must include sLearn")
+
+        // 13d. DictionarySortOrder
+        let hardCard = WordCard(term: "zebra", translationUA: "зебра", language: .english, easeFactor: 1.5, lapseCount: 6, createdAt: now.addingTimeInterval(-100))
+        let easyCard = WordCard(term: "apple", translationUA: "яблуко", language: .english, easeFactor: 2.6, dueDate: now.addingTimeInterval(-300), reviewCount: 2, lapseCount: 0, createdAt: now)
+        assertEqual(DictionarySortOrder.sort([hardCard, easyCard], by: .alphabetical).first?.term, "apple")
+        assertEqual(DictionarySortOrder.sort([hardCard, easyCard], by: .hardest).first?.term, "zebra")
+        assertEqual(DictionarySortOrder.sort([hardCard, easyCard], by: .newest).first?.term, "apple")
+        assertEqual(DictionarySortOrder.sort([hardCard, easyCard], by: .dueSoonest).first?.term, "apple")
+
+        // 13e. 1-click backup listing, preview, restore & safety copy (+ path traversal rejected)
+        let bkDir = FileManager.default.temporaryDirectory.appendingPathComponent("SlovoTests-Restore-\(UUID().uuidString)", isDirectory: true)
+        let bkSub = bkDir.appendingPathComponent("backups", isDirectory: true)
+        try! FileManager.default.createDirectory(at: bkSub, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: bkDir) }
+
+        let oldBkCard = WordCard(term: "ancien", translationUA: "давній", language: .french)
+        let oldBkPayload = SyncPayload(cards: [oldBkCard], deletedCards: [], reviewLogs: [], settings: AppSettings())
+        try! SlovoJSON.makeEncoder().encode(oldBkPayload).write(to: bkSub.appendingPathComponent("words_2026-12-10.json"))
+
+        let curCard = WordCard(term: "nouveau", translationUA: "новий", language: .french)
+        let curPayload = SyncPayload(cards: [curCard], deletedCards: [], reviewLogs: [], settings: AppSettings())
+        try! SlovoJSON.makeEncoder().encode(curPayload).write(to: bkDir.appendingPathComponent("words.json"))
+
+        let bkStore = WordStore(directoryURL: bkDir)
+        let list = bkStore.listDailyBackups()
+        assertTrue(list.contains(where: { $0.id == "words_2026-12-10.json" && $0.cardCount == 1 }), "Must list daily backup with cardCount 1")
+        assertTrue(bkStore.previewBackup(filename: "../words.json") == nil, "Path traversal must be blocked in previewBackup")
+
+        var threwTraversal = false
+        do { _ = try bkStore.restoreFromBackup(filename: "../words.json") } catch { threwTraversal = true }
+        assertTrue(threwTraversal, "Path traversal must throw in restoreFromBackup")
+
+        let restoredCount = try! bkStore.restoreFromBackup(filename: "words_2026-12-10.json")
+        assertEqual(restoredCount, 1)
+        assertEqual(bkStore.cards.map(\.term), ["ancien"], "Restore must replace cards with snapshot")
+        let safetyList = bkStore.listDailyBackups()
+        assertTrue(safetyList.contains(where: { $0.isPreRestoreSafetyCopy && $0.cardCount == 1 }), "Pre-restore safety copy must be saved")
+        _ = try! bkStore.restoreFromBackup(filename: "words_before_restore.json")
+        assertEqual(bkStore.cards.map(\.term), ["nouveau"], "Restoring safety copy must revert cleanly")
+
+        // 13f. Mobile JavaScriptCore audit for all new features
+        let fMobileURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("mobile-web/index.html")
+        let fMobileHTML = try! String(contentsOf: fMobileURL, encoding: .utf8)
+        let fsRange = fMobileHTML.range(of: "<script>", options: .backwards)!
+        let feRange = fMobileHTML.range(of: "</script>", options: .backwards)!
+        let fJS = String(fMobileHTML[fsRange.upperBound..<feRange.lowerBound])
+        let fCtx = JSContext()!
+        var fErr: String?
+        fCtx.exceptionHandler = { _, exc in fErr = exc?.toString() ?? "JS error" }
+        _ = fCtx.evaluateScript("""
+        var globalThis = this;
+        globalThis.__els = {};
+        globalThis.__ls = {};
+        globalThis.localStorage = {
+          getItem: function(k) { return globalThis.__ls[k] !== undefined ? globalThis.__ls[k] : null; },
+          setItem: function(k, v) { globalThis.__ls[k] = String(v); },
+          removeItem: function(k) { delete globalThis.__ls[k]; }
+        };
+        globalThis.setTimeout = function() { return 0; };
+        globalThis.clearTimeout = function() {};
+        globalThis.document = {
+          getElementById: function(id) {
+            if (!globalThis.__els[id]) globalThis.__els[id] = { innerHTML: "", value: "", style: {}, focus: function() {}, classList: { add: function(){}, remove: function(){} } };
+            return globalThis.__els[id];
+          },
+          createElement: function() { return { style: {}, remove: function() {}, setAttribute: function() {} }; },
+          documentElement: { appendChild: function() {} },
+          addEventListener: function() {},
+          hidden: false
+        };
+        globalThis.window = globalThis;
+        globalThis.location = { href: "" };
+        globalThis.addEventListener = function() {};
+        globalThis.speechSynthesis = { cancel: function() {}, speak: function() {} };
+        window.__SLOVO_INITIAL_PAYLOAD__ = {
+          cards: [
+            { id: "FR1", term: "la maison", translationUA: "дім", language: "fr", lapseCount: 6, easeFactor: 1.5, reviewCount: 2, dueDate: "\(ISO8601DateFormatter().string(from: now.addingTimeInterval(-3600)))", createdAt: "\(ISO8601DateFormatter().string(from: now.addingTimeInterval(-100)))", updatedAt: "\(ISO8601DateFormatter().string(from: now))" },
+            { id: "FR2", term: "le chat", translationUA: "кіт", language: "fr", lapseCount: 0, easeFactor: 2.5, reviewCount: 0, dueDate: "\(ISO8601DateFormatter().string(from: now.addingTimeInterval(-100)))", createdAt: "\(ISO8601DateFormatter().string(from: now))", updatedAt: "\(ISO8601DateFormatter().string(from: now))" },
+            { id: "EN1", term: "apple", translationUA: "яблуко", language: "en", lapseCount: 0, easeFactor: 2.5, reviewCount: 0, dueDate: "\(ISO8601DateFormatter().string(from: now.addingTimeInterval(-50)))", createdAt: "\(ISO8601DateFormatter().string(from: now.addingTimeInterval(-50)))", updatedAt: "\(ISO8601DateFormatter().string(from: now))" }
+          ],
+          deletedCards: [],
+          reviewLogs: [{ id: "RL1", cardId: "FR1", timestamp: "\(ISO8601DateFormatter().string(from: now))", grade: 3, mode: "flashcard" }],
+          dailyReviewCounts: {}
+        };
+        """)
+        _ = fCtx.evaluateScript(fJS)
+        let fOut = fCtx.evaluateScript(#"""
+        (function() {
+          var errors = [];
+          // Gender badge & sort in Dictionary
+          window.switchTab("dict");
+          var dictHTML = document.getElementById("app").innerHTML;
+          if (!dictHTML.includes("badge-fem") || !dictHTML.includes("badge-masc")) {
+            errors.push("French gender badges m./f. must render in dictionary");
+          }
+          window.setDictSort("hardest");
+          if (document.getElementById("dictItemsWrap").innerHTML.indexOf("la maison") > document.getElementById("dictItemsWrap").innerHTML.indexOf("le chat")) {
+            errors.push("Hardest sort must place la maison (lapseCount 6) first");
+          }
+          // Collapsible Stats panel
+          window.toggleDictStats();
+          var statsHTML = document.getElementById("app").innerHTML;
+          if (!statsHTML.includes("hm-grid") || !statsHTML.includes("fc-bars") || !statsHTML.includes("stage-bar") || !statsHTML.includes("stage-dot")) {
+            errors.push("Stats panel must render stage bar, colored legend dots, heatmap and 7-day forecast");
+          }
+          // Verify all inline handlers exist on window and never reference state.
+          window.switchTab("games");
+          var gamesHTML = document.getElementById("app").innerHTML;
+          if (gamesHTML.includes("le / la") || gamesHTML.includes("selectGame('article')")) {
+            errors.push("French article game must be completely removed from Games tab");
+          }
+          var samples = [statsHTML, gamesHTML, document.getElementById("app").innerHTML];
+          var attrRx = /\bon(?:click|input|keydown|change)\s*=\s*"([^"]*)"/g;
+          var callRx = /\b([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(/g;
+          var allowed = { "if": true, "encodeURIComponent": true, "String": true };
+          for (var i = 0; i < samples.length; i++) {
+            var m;
+            while ((m = attrRx.exec(samples[i] || "")) !== null) {
+              if (/\bstate\./.test(m[1])) errors.push("Handler references state.: " + m[1]);
+              callRx.lastIndex = 0;
+              var cm;
+              while ((cm = callRx.exec(m[1])) !== null) {
+                if (!allowed[cm[1]] && typeof window[cm[1]] !== "function") {
+                  errors.push("Missing window handler " + cm[1]);
+                }
+              }
+            }
+          }
+          return JSON.stringify(errors);
+        })();
+        """#)?.toString() ?? "[]"
+        assertTrue(fErr == nil, "Mobile features JS error: \(fErr ?? "")")
+        assertEqual(fOut, "[]", "Mobile features audit failed: \(fOut)")
+
+        print("✓ Daily new-card limit, French gender badges, analytics, sorting & backup restore tests passed")
+    }
+
     print("ALL TESTS PASSED")
 }
 

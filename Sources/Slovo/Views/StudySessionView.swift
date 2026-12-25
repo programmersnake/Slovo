@@ -172,6 +172,14 @@ struct StudySessionView: View {
                                 .foregroundStyle(Color.accentColor)
                                 .multilineTextAlignment(.center)
                                 .textSelection(.enabled)
+                            if let gender = card.frenchGender {
+                                Text(gender.shortBadge)
+                                    .font(.caption.weight(.bold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background((gender == .masculine ? Color.blue : Color.pink).opacity(0.16), in: Capsule())
+                                    .foregroundStyle(gender == .masculine ? Color.blue : Color.pink)
+                            }
                             speakButton(for: card)
                         }
 
@@ -183,6 +191,14 @@ struct StudySessionView: View {
                             .font(.system(size: isCompact ? 26 : 34, weight: .bold))
                             .multilineTextAlignment(.center)
                             .textSelection(.enabled)
+                        if let gender = card.frenchGender {
+                            Text(gender.shortBadge)
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background((gender == .masculine ? Color.blue : Color.pink).opacity(0.16), in: Capsule())
+                                .foregroundStyle(gender == .masculine ? Color.blue : Color.pink)
+                        }
                         speakButton(for: card)
                     }
 
@@ -338,7 +354,7 @@ struct StudySessionView: View {
                 Text("Словник поки порожній")
                     .font(.title3.weight(.semibold))
 
-                Text("Натисни \(store.settings.hotKeyPreset.shortLabel) будь-де на Макбуці, щоб миттєво додати перше слово з автоперекладом.")
+                Text("Натисни \(store.settings.hotKeyPreset.shortLabel) будь-де на Макбуці, щоб миттєво додати перше слово з перекладом.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -362,6 +378,22 @@ struct StudySessionView: View {
                 }
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
+
+                let queuedNew = store.queuedNewCardsCount(filter: languageFilter, tag: selectedTag)
+                if queuedNew > 0 {
+                    VStack(spacing: 8) {
+                        Text("Ліміт нових слів на сьогодні виконано (\(store.settings.dailyNewCardsLimit)/день). У черзі ще \(queuedNew) нових.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        Button("+10 нових на сьогодні") {
+                            store.addExtraNewCardsForToday(10)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    .padding(.vertical, 4)
+                }
 
                 HStack(spacing: 10) {
                     Button("Повторити ще 10 слів поза чергою") {

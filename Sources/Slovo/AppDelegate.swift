@@ -7,6 +7,7 @@ enum MainTab: String, CaseIterable, Identifiable {
     case study = "Тренування"
     case games = "Ігри"
     case dictionary = "Словник"
+    case stats = "Статистика"
     case settings = "Налаштування"
 
     var id: String { rawValue }
@@ -16,6 +17,7 @@ enum MainTab: String, CaseIterable, Identifiable {
         case .study: return "graduationcap.fill"
         case .games: return "gamecontroller.fill"
         case .dictionary: return "books.vertical.fill"
+        case .stats: return "chart.bar.xaxis"
         case .settings: return "gearshape.fill"
         }
     }
@@ -191,6 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(NSMenuItem(title: "Вчити слова", action: #selector(menuOpenStudy), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Ігри та практика", action: #selector(menuOpenGames), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Словник", action: #selector(menuOpenMainWindow), keyEquivalent: "o"))
+        menu.addItem(NSMenuItem(title: "Статистика", action: #selector(menuOpenStats), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Налаштування, iCloud та iPhone", action: #selector(menuOpenSettings), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
@@ -393,6 +396,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func menuOpenMainWindow() {
         showMainWindow(tab: .dictionary)
+    }
+
+    @objc private func menuOpenStats() {
+        showMainWindow(tab: .stats)
     }
 
     @objc private func menuOpenSettings() {

@@ -9,9 +9,10 @@ No cloud accounts, no subscriptions, no third-party servers, and no API keys sto
 - **macOS Menu Bar App (`Sources/Slovo`)** — native `SwiftUI` + `AppKit` with a configurable global hotkey (`⌥ + Space` by default) that opens a clean Quick Add panel (never auto-reads the clipboard) and restores focus to the previous app on `Enter` / `Esc`.
 - **iPhone Companion (`ios-scriptable/Slovo.js`)** — self-contained offline script for the free **Scriptable** app, reading and writing `words.json` directly via an iCloud Drive File Bookmark named `Slovo`.
 - **Android App (`android/`)** — lightweight zero-dependency **Java 21** `WebView` launcher using the shared mobile frontend, native Android `TextToSpeech`, background `HttpURLConnection` translation, and Storage Access Framework (SAF) import/export.
-- **Spaced Repetition (SM-2)** — pure flashcards (`Foreign → UA` and `UA → Foreign`) with an Anki-style **`04:00` local study-day cutoff**, `Leech` badge (`lapseCount >= 5`), and offline TTS.
+- **Spaced Repetition (SM-2)** — pure flashcards (`Foreign → UA` and `UA → Foreign`) with an Anki-style **`04:00` local study-day cutoff**, configurable **daily new-card limit** (unlimited reviews + `+10 new` bonus button), French gender badges (`m.` / `f.`), `Leech` badge (`lapseCount >= 5`), and offline TTS.
 - **Practice Games (Non-SRS)** — three calm round-based modes built exclusively from the user's real cards, prioritizing weaker/due words without altering SM-2 intervals: *Pairs*, *4-Option Choice*, and *Spelling* (by meaning or audio dictation).
-- **Smart Tags & Unicode `NFC`** — optional tags (`A1`–`C2`, `colors`, `animals`, `food`, or custom tags) filterable across Study, Games, and Dictionary, plus canonical `NFC` normalization across Swift, JS, and Java.
+- **Statistics & Sorting** — activity heatmap (GitHub-style), stage progress bar (`New / Learning / Familiar / Mastered`), 7-day review forecast, and dictionary sorting (*Newest*, *Alphabetical*, *Hardest*, *Due soonest*).
+- **Smart Tags, Backups & Unicode `NFC`** — optional tags (`A1`–`C2`, `colors`, `animals`, `food`, or custom tags), 1-click backup preview/restore with automatic `words_before_restore.json` safety copy, and canonical `NFC` normalization across Swift, JS, and Java.
 - **Data Portability** — export/import **JSON** (with full SM-2 progress and non-destructive LWW merge) and **Anki `.tsv`** (including `[EN: ...]` hints and tags in column 5).
 
 ## Quick Start

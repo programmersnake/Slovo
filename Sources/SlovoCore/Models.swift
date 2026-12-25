@@ -271,6 +271,56 @@ public enum FlashcardDirection: String, Codable, CaseIterable, Identifiable, Sen
     }
 }
 
+public enum GrammaticalGender: String, Codable, Equatable, Hashable, Sendable {
+    case masculine
+    case feminine
+
+    public var shortBadge: String {
+        self == .masculine ? "m." : "f."
+    }
+
+    public var articleLabel: String {
+        self == .masculine ? "le / un" : "la / une"
+    }
+}
+
+public enum DictionarySortOrder: String, CaseIterable, Identifiable, Sendable {
+    case newest = "Новіші"
+    case alphabetical = "За алфавітом"
+    case hardest = "Найскладніші"
+    case dueSoonest = "Найближчі до повторення"
+
+    public var id: String { rawValue }
+
+    public static func sort(_ cards: [WordCard], by order: DictionarySortOrder) -> [WordCard] {
+        switch order {
+        case .newest:
+            return cards.sorted { $0.createdAt > $1.createdAt }
+        case .alphabetical:
+            return cards.sorted { lhs, rhs in
+                let cmp = lhs.term.localizedCaseInsensitiveCompare(rhs.term)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                return lhs.createdAt > rhs.createdAt
+            }
+        case .hardest:
+            return cards.sorted { lhs, rhs in
+                if lhs.lapseCount != rhs.lapseCount { return lhs.lapseCount > rhs.lapseCount }
+                if lhs.easeFactor != rhs.easeFactor { return lhs.easeFactor < rhs.easeFactor }
+                if lhs.reviewCount != rhs.reviewCount { return lhs.reviewCount > rhs.reviewCount }
+                return lhs.createdAt > rhs.createdAt
+            }
+        case .dueSoonest:
+            return cards.sorted { lhs, rhs in
+                if lhs.dueDate != rhs.dueDate { return lhs.dueDate < rhs.dueDate }
+                let lhsReviewed = lhs.reviewCount > 0
+                let rhsReviewed = rhs.reviewCount > 0
+                if lhsReviewed != rhsReviewed { return lhsReviewed }
+                return lhs.createdAt > rhs.createdAt
+            }
+        }
+    }
+}
+
 public enum PracticeGame: String, Codable, CaseIterable, Identifiable, Sendable {
     case pairs
     case choice
@@ -370,24 +420,30 @@ public enum HotKeyPreset: String, Codable, CaseIterable, Identifiable, Sendable 
 }
 
 public struct AppSettings: Codable, Equatable, Sendable {
+    public static let dailyNewCardsLimitOptions: [Int] = [5, 10, 15, 20, 30, 0]
+
     public var defaultLanguage: StudyLanguage
     public var flashcardDirection: FlashcardDirection
     public var autoSpeakOnReveal: Bool
     public var showEnglishHintInTyping: Bool
     public var hotKeyPreset: HotKeyPreset
+    /// Maximum number of brand-new (`reviewCount == 0`) cards surfaced per study day. `0` = unlimited.
+    public var dailyNewCardsLimit: Int
 
     public init(
         defaultLanguage: StudyLanguage = .french,
         flashcardDirection: FlashcardDirection = .direct,
         autoSpeakOnReveal: Bool = true,
         showEnglishHintInTyping: Bool = true,
-        hotKeyPreset: HotKeyPreset = .optionSpace
+        hotKeyPreset: HotKeyPreset = .optionSpace,
+        dailyNewCardsLimit: Int = 20
     ) {
         self.defaultLanguage = defaultLanguage
         self.flashcardDirection = flashcardDirection
         self.autoSpeakOnReveal = autoSpeakOnReveal
         self.showEnglishHintInTyping = showEnglishHintInTyping
         self.hotKeyPreset = hotKeyPreset
+        self.dailyNewCardsLimit = max(0, dailyNewCardsLimit)
     }
 
     public init(from decoder: Decoder) throws {
@@ -397,6 +453,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.autoSpeakOnReveal = try container.decodeIfPresent(Bool.self, forKey: .autoSpeakOnReveal) ?? true
         self.showEnglishHintInTyping = try container.decodeIfPresent(Bool.self, forKey: .showEnglishHintInTyping) ?? true
         self.hotKeyPreset = try container.decodeIfPresent(HotKeyPreset.self, forKey: .hotKeyPreset) ?? .optionSpace
+        self.dailyNewCardsLimit = max(0, try container.decodeIfPresent(Int.self, forKey: .dailyNewCardsLimit) ?? 20)
     }
 }
 
@@ -587,6 +644,32 @@ public struct WordCard: Identifiable, Codable, Equatable, Sendable {
         } else {
             return .mastered
         }
+    }
+
+    /// Detects unambiguous French grammatical gender from articles or explicit `(m)`/`(f)` markers.
+    /// Ambiguous `l'`, `les`, `des` without an explicit marker intentionally return `nil`.
+    public var frenchGender: GrammaticalGender? {
+        guard language == .french else { return nil }
+        let lower = term
+            .precomposedStringWithCanonicalMapping
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "’", with: "'")
+        guard !lower.isEmpty else { return nil }
+
+        // Check explicit parenthetical markers first (e.g., "l'arbre (m)", "l'eau (f)")
+        let mascMarkers = ["(m)", "(m.)", "(masc)", "(masc.)"]
+        let femMarkers = ["(f)", "(f.)", "(fem)", "(fem.)", "(fém)", "(fém.)"]
+        if mascMarkers.contains(where: { lower.contains($0) }) { return .masculine }
+        if femMarkers.contains(where: { lower.contains($0) }) { return .feminine }
+
+        // Unambiguous leading articles
+        let mascPrefixes = ["le ", "un ", "du ", "au "]
+        let femPrefixes = ["la ", "une ", "de la ", "à la "]
+        if mascPrefixes.contains(where: { lower.hasPrefix($0) }) { return .masculine }
+        if femPrefixes.contains(where: { lower.hasPrefix($0) }) { return .feminine }
+
+        return nil
     }
 }
 

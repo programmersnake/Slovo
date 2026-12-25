@@ -11,6 +11,7 @@ public final class WordStore: ObservableObject {
     }
     @Published public private(set) var directoryURL: URL
     @Published public private(set) var lastLoadError: String?
+    @Published public private(set) var sessionExtraNewCards: Int = 0
     @Published public var settings: AppSettings {
         didSet {
             if !isLoading {
@@ -38,6 +39,7 @@ public final class WordStore: ObservableObject {
     public static let maxTombstones: Int = 500
     public static let detailedReviewLogRetentionDays: Int = 14
     private static let backupsFolderName = "backups"
+    private static let preRestoreBackupFilename = "words_before_restore.json"
     private static let backupFilenameRegex = #"^words_\d{4}-\d{2}-\d{2}\.json$"#
 
     private let isIsolatedInstance: Bool
@@ -48,6 +50,7 @@ public final class WordStore: ObservableObject {
     private var isSavingDatabase = false
     private var isProcessingInbox = false
     private var hasUnrecoveredCorruptPrimaryFile = false
+    private var sessionExtraNewCardsDayKey: String = ""
     private var lastKnownWordsModDate: Date?
     private var lastPersistedCardCount: Int = 0
 
@@ -846,15 +849,74 @@ public final class WordStore: ObservableObject {
 
     // MARK: - Queries & Stats
 
-    public func dueCards(filter: LanguageFilter = .all, tag: String? = nil, now: Date = Date()) -> [WordCard] {
-        cards
-            .filter { filter.matches($0.language) && $0.matchesTagFilter(tag) && $0.isDue(at: now) }
-            .sorted { lhs, rhs in
-                if lhs.dueDate != rhs.dueDate {
-                    return lhs.dueDate < rhs.dueDate
-                }
-                return lhs.createdAt > rhs.createdAt
+    public func addExtraNewCardsForToday(_ count: Int, now: Date = Date(), calendar: Calendar = .current) {
+        let todayKey = SpacedRepetition.studyDayKey(for: now, calendar: calendar)
+        if sessionExtraNewCardsDayKey != todayKey {
+            sessionExtraNewCardsDayKey = todayKey
+            sessionExtraNewCards = 0
+        }
+        sessionExtraNewCards += max(0, count)
+    }
+
+    public func todayNewCardsStudiedCount(now: Date = Date(), calendar: Calendar = .current) -> Int {
+        let todayKey = SpacedRepetition.studyDayKey(for: now, calendar: calendar)
+        var todayCountsByCard: [UUID: Int] = [:]
+        for log in reviewLogs {
+            if SpacedRepetition.studyDayKey(for: log.timestamp, calendar: calendar) == todayKey {
+                todayCountsByCard[log.cardId, default: 0] += 1
             }
+        }
+        guard !todayCountsByCard.isEmpty else { return 0 }
+        var studiedNew = 0
+        for card in cards {
+            if let todayCount = todayCountsByCard[card.id], todayCount > 0, card.reviewCount <= todayCount {
+                studiedNew += 1
+            }
+        }
+        return studiedNew
+    }
+
+    public func remainingNewCardsQuota(now: Date = Date(), calendar: Calendar = .current) -> Int? {
+        guard settings.dailyNewCardsLimit > 0 else { return nil }
+        let todayKey = SpacedRepetition.studyDayKey(for: now, calendar: calendar)
+        let bonus = (sessionExtraNewCardsDayKey == todayKey) ? sessionExtraNewCards : 0
+        let studied = todayNewCardsStudiedCount(now: now, calendar: calendar)
+        return max(0, settings.dailyNewCardsLimit + bonus - studied)
+    }
+
+    public func queuedNewCardsCount(filter: LanguageFilter = .all, tag: String? = nil, now: Date = Date()) -> Int {
+        guard let quota = remainingNewCardsQuota(now: now) else { return 0 }
+        let totalNewDue = cards.reduce(into: 0) { count, card in
+            if filter.matches(card.language) && card.matchesTagFilter(tag) && card.reviewCount == 0 && card.isDue(at: now) {
+                count += 1
+            }
+        }
+        return max(0, totalNewDue - quota)
+    }
+
+    public func dueCards(filter: LanguageFilter = .all, tag: String? = nil, now: Date = Date()) -> [WordCard] {
+        var reviewDue: [WordCard] = []
+        var newDue: [WordCard] = []
+        for card in cards where filter.matches(card.language) && card.matchesTagFilter(tag) && card.isDue(at: now) {
+            if card.reviewCount > 0 {
+                reviewDue.append(card)
+            } else {
+                newDue.append(card)
+            }
+        }
+        let sortDue: (WordCard, WordCard) -> Bool = { lhs, rhs in
+            if lhs.dueDate != rhs.dueDate {
+                return lhs.dueDate < rhs.dueDate
+            }
+            return lhs.createdAt > rhs.createdAt
+        }
+        reviewDue.sort(by: sortDue)
+        newDue.sort(by: sortDue)
+
+        if let quota = remainingNewCardsQuota(now: now) {
+            return reviewDue + Array(newDue.prefix(quota))
+        }
+        return reviewDue + newDue
     }
 
     public func cramCards(filter: LanguageFilter = .all, tag: String? = nil, limit: Int = 10) -> [WordCard] {
@@ -871,11 +933,7 @@ public final class WordStore: ObservableObject {
     }
 
     public func dueCount(filter: LanguageFilter = .all, tag: String? = nil, now: Date = Date()) -> Int {
-        cards.reduce(into: 0) { count, card in
-            if filter.matches(card.language) && card.matchesTagFilter(tag) && card.isDue(at: now) {
-                count += 1
-            }
-        }
+        dueCards(filter: filter, tag: tag, now: now).count
     }
 
     public func todayReviewedCount(now: Date = Date()) -> Int {
@@ -1144,12 +1202,135 @@ public final class WordStore: ObservableObject {
         }
     }
 
+    public struct BackupSnapshotInfo: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let dateLabel: String
+        public let url: URL
+        public let modifiedAt: Date
+        public let fileSizeBytes: Int
+        public let cardCount: Int
+        public let totalReviews: Int
+        public let isPreRestoreSafetyCopy: Bool
+    }
+
     public static func backupFilename(for date: Date, calendar: Calendar = .current) -> String {
         "words_\(SpacedRepetition.studyDayKey(for: date, calendar: calendar)).json"
     }
 
     private static func isBackupFilename(_ name: String) -> Bool {
         name.range(of: backupFilenameRegex, options: .regularExpression) != nil
+    }
+
+    private static func isAllowedBackupFilename(_ name: String) -> Bool {
+        isBackupFilename(name) || name == preRestoreBackupFilename
+    }
+
+    public func listDailyBackups() -> [BackupSnapshotInfo] {
+        let backupsDir = directoryURL.appendingPathComponent(Self.backupsFolderName, isDirectory: true)
+        guard let contents = try? FileManager.default.contentsOfDirectory(atPath: backupsDir.path) else {
+            return []
+        }
+        let allowed = contents.filter { Self.isAllowedBackupFilename($0) }
+        let sorted = allowed.sorted { lhs, rhs in
+            if lhs == Self.preRestoreBackupFilename { return true }
+            if rhs == Self.preRestoreBackupFilename { return false }
+            return lhs > rhs
+        }
+
+        return sorted.compactMap { name in
+            let url = backupsDir.appendingPathComponent(name)
+            guard let data = try? Data(contentsOf: url),
+                  let decoded = decodeSinglePayload(data: data) else {
+                return nil
+            }
+            let payload = decoded.payload
+            let activeDeleted = Set(payload.deletedCards.map(\.id))
+            let cardCount = Self.deduplicateCards(payload.cards.filter { !activeDeleted.contains($0.id) }).count
+            let activity = StudyAnalytics.dailyActivityMap(
+                reviewLogs: payload.reviewLogs,
+                dailyReviewCounts: payload.dailyReviewCounts
+            )
+            let totalReviews = activity.values.reduce(0, +)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+            let modDate = (attrs?[.modificationDate] as? Date) ?? payload.serverTimestamp
+            let size = (attrs?[.size] as? Int) ?? data.count
+            let isSafety = (name == Self.preRestoreBackupFilename)
+            let dateLabel: String
+            if isSafety {
+                dateLabel = "Перед останнім відновленням"
+            } else {
+                dateLabel = name
+                    .replacingOccurrences(of: "words_", with: "")
+                    .replacingOccurrences(of: ".json", with: "")
+            }
+            return BackupSnapshotInfo(
+                id: name,
+                dateLabel: dateLabel,
+                url: url,
+                modifiedAt: modDate,
+                fileSizeBytes: size,
+                cardCount: cardCount,
+                totalReviews: totalReviews,
+                isPreRestoreSafetyCopy: isSafety
+            )
+        }
+    }
+
+    public func previewBackup(filename: String) -> SyncPayload? {
+        guard Self.isAllowedBackupFilename(filename) else { return nil }
+        let backupsDir = directoryURL.appendingPathComponent(Self.backupsFolderName, isDirectory: true)
+        let targetURL = backupsDir.appendingPathComponent(filename)
+        guard let data = try? Data(contentsOf: targetURL),
+              let decoded = decodeSinglePayload(data: data) else {
+            return nil
+        }
+        return decoded.payload
+    }
+
+    @discardableResult
+    public func restoreFromBackup(filename: String, now: Date = Date()) throws -> Int {
+        guard Self.isAllowedBackupFilename(filename) else {
+            throw NSError(domain: "Slovo", code: 400, userInfo: [NSLocalizedDescriptionKey: "Неприпустиме ім'я файлу бекапу"])
+        }
+        let backupsDir = directoryURL.appendingPathComponent(Self.backupsFolderName, isDirectory: true)
+        let targetURL = backupsDir.appendingPathComponent(filename)
+        let targetData = try Data(contentsOf: targetURL)
+        guard let decoded = decodeSinglePayload(data: targetData) else {
+            throw NSError(domain: "Slovo", code: 422, userInfo: [NSLocalizedDescriptionKey: "Не вдалося прочитати вибрану резервну копію"])
+        }
+
+        // Snapshot current words.json BEFORE overwriting so every restore is reversible
+        let preRestoreData = try? Data(contentsOf: wordsURL)
+        if let preRestoreData, !preRestoreData.isEmpty {
+            try? FileManager.default.createDirectory(at: backupsDir, withIntermediateDirectories: true)
+            let safetyURL = backupsDir.appendingPathComponent(Self.preRestoreBackupFilename)
+            try? preRestoreData.write(to: safetyURL, options: .atomic)
+        }
+
+        let payload = decoded.payload
+        isLoading = true
+        self.deletedCards = Dictionary(uniqueKeysWithValues: payload.deletedCards.map { ($0.id, $0.deletedAt) })
+        self.reviewLogs = payload.reviewLogs
+        self.dailyReviewCounts = payload.dailyReviewCounts
+        compactHistory(now: now)
+        let activeDeleted = deletedCardIDs
+        self.cards = Self.deduplicateCards(payload.cards.filter { !activeDeleted.contains($0.id) })
+        if let embeddedSettings = payload.settings {
+            self.settings = embeddedSettings
+        }
+        isLoading = false
+
+        hasUnrecoveredCorruptPrimaryFile = false
+        lastLoadError = nil
+        sessionExtraNewCards = 0
+        sessionExtraNewCardsDayKey = ""
+
+        if let encoded = try? Self.encoder.encode(exportDatabasePayload()) {
+            try encoded.write(to: wordsURL, options: .atomic)
+            lastPersistedCardCount = cards.count
+            lastKnownWordsModDate = fileModificationDate(of: wordsURL)
+        }
+        return cards.count
     }
 
     private func rotateDailyBackupIfNeeded(now: Date = Date()) {
