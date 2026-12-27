@@ -7,33 +7,28 @@ struct StatsDashboardView: View {
     @ObservedObject var store: WordStore
 
     @State private var selectedHeatmapDay: HeatmapDay? = nil
+    @State private var cachedBreakdown = StageBreakdown(total: 0, newCount: 0, learningCount: 0, familiarCount: 0, masteredCount: 0)
+    @State private var cachedHeatmapColumns: [[HeatmapDay?]] = []
+    @State private var cachedForecastDays: [ForecastDay] = []
 
-    private var breakdown: StageBreakdown {
-        StudyAnalytics.stageBreakdown(cards: store.cards)
-    }
+    private static let shortDateFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "uk_UA")
+        fmt.dateFormat = "d MMM"
+        return fmt
+    }()
 
-    private var heatmapDays: [HeatmapDay] {
-        StudyAnalytics.buildHeatmap(
+    private func refreshAnalytics() {
+        cachedBreakdown = StudyAnalytics.stageBreakdown(cards: store.cards)
+        let days = StudyAnalytics.buildHeatmap(
             reviewLogs: store.reviewLogs,
             dailyReviewCounts: store.dailyReviewCounts,
             weeks: 16
         )
-    }
-
-    private var forecastDays: [ForecastDay] {
-        StudyAnalytics.forecast(
-            cards: store.cards,
-            days: 7,
-            dailyNewLimit: store.settings.dailyNewCardsLimit,
-            todayNewStudied: store.todayNewCardsStudiedCount()
-        )
-    }
-
-    private var heatmapColumns: [[HeatmapDay?]] {
         var cols: [[HeatmapDay?]] = []
         var currentCol: [HeatmapDay?] = Array(repeating: nil, count: 7)
         var hasData = false
-        for day in heatmapDays {
+        for day in days {
             if day.weekdayIndex == 0 && hasData {
                 cols.append(currentCol)
                 currentCol = Array(repeating: nil, count: 7)
@@ -44,7 +39,13 @@ struct StatsDashboardView: View {
         if hasData {
             cols.append(currentCol)
         }
-        return cols
+        cachedHeatmapColumns = cols
+        cachedForecastDays = StudyAnalytics.forecast(
+            cards: store.cards,
+            days: 7,
+            dailyNewLimit: store.settings.dailyNewCardsLimit,
+            todayNewStudied: store.todayNewCardsStudiedCount()
+        )
     }
 
     var body: some View {
@@ -79,6 +80,21 @@ struct StatsDashboardView: View {
             .frame(maxWidth: 780, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .top)
         }
+        .onAppear {
+            refreshAnalytics()
+        }
+        .onChange(of: store.cards) { _, _ in
+            refreshAnalytics()
+        }
+        .onChange(of: store.reviewLogs) { _, _ in
+            refreshAnalytics()
+        }
+        .onChange(of: store.dailyReviewCounts) { _, _ in
+            refreshAnalytics()
+        }
+        .onChange(of: store.settings.dailyNewCardsLimit) { _, _ in
+            refreshAnalytics()
+        }
     }
 
     private func kpiCard(title: String, value: String, tint: Color) -> some View {
@@ -96,6 +112,7 @@ struct StatsDashboardView: View {
     }
 
     private var stageProgressCard: some View {
+        let breakdown = cachedBreakdown
         let total = max(1, breakdown.total)
         let stages: [(String, Int, Color)] = [
             ("Нове", breakdown.newCount, .gray),
@@ -178,10 +195,10 @@ struct StatsDashboardView: View {
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
-                        ForEach(heatmapColumns.indices, id: \.self) { colIdx in
+                        ForEach(cachedHeatmapColumns.indices, id: \.self) { colIdx in
                             VStack(spacing: 4) {
                                 ForEach(0..<7, id: \.self) { rowIdx in
-                                    if let day = heatmapColumns[colIdx][rowIdx] {
+                                    if let day = cachedHeatmapColumns[colIdx][rowIdx] {
                                         let isSelected = selectedHeatmapDay?.id == day.id
                                         RoundedRectangle(cornerRadius: 3)
                                             .fill(heatmapColor(for: day.intensity))
@@ -225,6 +242,7 @@ struct StatsDashboardView: View {
     }
 
     private var forecastCard: some View {
+        let forecastDays = cachedForecastDays
         let maxVal = max(1, forecastDays.map(\.totalPlanned).max() ?? 1)
         let queuedNew = store.queuedNewCardsCount()
         return VStack(alignment: .leading, spacing: 12) {
@@ -254,7 +272,7 @@ struct StatsDashboardView: View {
                             }
                             if day.reviewCount > 0 {
                                 RoundedRectangle(cornerRadius: 4)
-                                    .fill(day.dayOffset == 0 ? Color.orange.opacity(0.85) : Color.accentColor.opacity(0.75))
+                                    .fill(Color.orange.opacity(day.dayOffset == 0 ? 0.90 : 0.72))
                                     .frame(height: max(4, CGFloat(day.reviewCount) / CGFloat(maxVal) * 100.0))
                             }
                             if day.totalPlanned == 0 {
@@ -306,10 +324,7 @@ struct StatsDashboardView: View {
     }
 
     private func formattedShortDate(_ date: Date) -> String {
-        let fmt = DateFormatter()
-        fmt.locale = Locale(identifier: "uk_UA")
-        fmt.dateFormat = "d MMM"
-        return fmt.string(from: date)
+        Self.shortDateFormatter.string(from: date)
     }
 }
 
