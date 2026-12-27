@@ -186,7 +186,7 @@ public final class SlovoStorageEngine {
             String id = asString(card.get("id"), "");
             if (activeDeletedIds.contains(id)) continue;
             String termKey = duplicateKey(asString(card.get("term"), ""), asString(card.get("language"), "fr"));
-            String existingId = termKeyToId.get(termKey);
+            String existingId = termKey.isEmpty() ? null : termKeyToId.get(termKey);
             if (existingId != null && byId.containsKey(existingId)) {
                 if (!existingId.equals(id)) {
                     mergedTombstones.put(id, now);
@@ -198,7 +198,9 @@ public final class SlovoStorageEngine {
                 continue;
             }
             byId.put(id, card);
-            termKeyToId.put(termKey, id);
+            if (!termKey.isEmpty()) {
+                termKeyToId.put(termKey, id);
+            }
         }
 
         int changedCount = 0;
@@ -211,7 +213,7 @@ public final class SlovoStorageEngine {
             String termKey = duplicateKey(asString(remote.get("term"), ""), asString(remote.get("language"), "fr"));
             Map<String, Object> existing = byId.get(id);
             String targetId = id;
-            if (existing == null && termKeyToId.containsKey(termKey)) {
+            if (existing == null && !termKey.isEmpty() && termKeyToId.containsKey(termKey)) {
                 targetId = termKeyToId.get(termKey);
                 existing = byId.get(targetId);
                 if (!targetId.equals(id)) {
@@ -220,7 +222,9 @@ public final class SlovoStorageEngine {
             }
             if (existing == null) {
                 byId.put(id, remote);
-                termKeyToId.put(termKey, id);
+                if (!termKey.isEmpty()) {
+                    termKeyToId.put(termKey, id);
+                }
                 changedCount++;
             } else {
                 Instant remoteTime = parseInstantSafe(asString(remote.get("updatedAt"), ""));
@@ -228,7 +232,9 @@ public final class SlovoStorageEngine {
                 if (remoteTime.isAfter(localTime)) {
                     remote.put("id", targetId);
                     byId.put(targetId, remote);
-                    termKeyToId.put(termKey, targetId);
+                    if (!termKey.isEmpty()) {
+                        termKeyToId.put(termKey, targetId);
+                    }
                     changedCount++;
                 }
             }
@@ -284,7 +290,10 @@ public final class SlovoStorageEngine {
             Map<String, Object> card = normalizeCard(asMap(item));
             if (card == null) continue;
             cards.add(card);
-            existingKeys.add(duplicateKey(asString(card.get("term"), ""), asString(card.get("language"), "fr")));
+            String existingKey = duplicateKey(asString(card.get("term"), ""), asString(card.get("language"), "fr"));
+            if (!existingKey.isEmpty()) {
+                existingKeys.add(existingKey);
+            }
         }
 
         int addedCount = 0;
@@ -325,8 +334,10 @@ public final class SlovoStorageEngine {
             }
 
             String key = duplicateKey(term, lang);
-            if (existingKeys.contains(key)) continue;
-            existingKeys.add(key);
+            if (!key.isEmpty()) {
+                if (existingKeys.contains(key)) continue;
+                existingKeys.add(key);
+            }
 
             String nowIso = Instant.now().toString();
             Map<String, Object> card = new LinkedHashMap<>();
@@ -549,9 +560,10 @@ public final class SlovoStorageEngine {
             String id = asString(c.get("id"), "");
             if (activeDeletedIds != null && activeDeletedIds.contains(id)) continue;
             String key = duplicateKey(asString(c.get("term"), ""), asString(c.get("language"), "fr"));
-            Map<String, Object> existing = byKey.get(key);
+            String mapKey = key.isEmpty() ? ("__id__::" + id) : key;
+            Map<String, Object> existing = byKey.get(mapKey);
             if (existing == null || isCardPreferred(c, existing)) {
-                byKey.put(key, c);
+                byKey.put(mapKey, c);
             }
         }
         return new ArrayList<>(byKey.values());
@@ -827,6 +839,41 @@ public final class SlovoStorageEngine {
         return "fr";
     }
 
+    @SuppressWarnings("unchecked")
+    static String extractMyMemoryTranslation(String jsonBody) {
+        if (jsonBody == null || jsonBody.trim().isEmpty()) return null;
+        Object parsed;
+        try {
+            parsed = SlovoJson.parse(jsonBody);
+        } catch (Exception e) {
+            return null;
+        }
+        if (!(parsed instanceof Map)) return null;
+        Map<String, Object> root = (Map<String, Object>) parsed;
+        Object status = root.get("responseStatus");
+        if (status instanceof Number) {
+            if (((Number) status).intValue() != 200) return null;
+        } else if (status instanceof String) {
+            if (!"200".equals(((String) status).trim())) return null;
+        }
+        if (Boolean.TRUE.equals(root.get("quotaFinished"))) {
+            return null;
+        }
+        if (!(root.get("responseData") instanceof Map)) return null;
+        Map<String, Object> data = (Map<String, Object>) root.get("responseData");
+        Object translated = data.get("translatedText");
+        if (!(translated instanceof String)) return null;
+        String clean = ((String) translated).trim();
+        if (clean.isEmpty()) return null;
+        String upper = clean.toUpperCase(Locale.ROOT);
+        if (upper.startsWith("MYMEMORY WARNING")
+                || upper.startsWith("INVALID LANGUAGE PAIR")
+                || upper.contains("PLEASE SELECT TWO DISTINCT LANGUAGES")) {
+            return null;
+        }
+        return clean;
+    }
+
     private static String normalizeComparableTerm(String term) {
         String cleaned = toNFC(term)
                 .replace('’', '\'')
@@ -834,7 +881,7 @@ public final class SlovoStorageEngine {
                 .replace('ʼ', '\'')
                 .replace('`', '\'')
                 .trim()
-                .replaceAll("\\s*\\([^)]*\\)\\s*$", "")
+                .replaceAll("(?i)(?:\\s+\\([^)]*\\)|^\\([^)]*\\)|\\((?:m|f|masc|fem|fém|pl)\\.?\\))\\s*$", "")
                 .replaceAll("[.,!?;:\"“”„«»…¡¿()\\[\\]\\-–—]", " ");
         List<String> tokens = new ArrayList<>();
         for (String part : cleaned.split("\\s+")) {
@@ -847,7 +894,9 @@ public final class SlovoStorageEngine {
     }
 
     private static String duplicateKey(String term, String lang) {
-        return lang + "::" + normalizeComparableTerm(term);
+        String norm = normalizeComparableTerm(term);
+        if (norm.isEmpty()) return "";
+        return lang + "::" + norm;
     }
 
     private static String sanitizeTsvField(String value) {

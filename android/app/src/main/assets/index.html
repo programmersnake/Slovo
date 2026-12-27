@@ -614,7 +614,7 @@
       choosePrompt: "Обери французькою",
       ttsLocale: "fr-FR",
       diacritics: ["é", "è", "ê", "ë", "à", "â", "ç", "ù", "û", "ô", "î", "ï", "œ", "’"],
-      articlesRegex: /^(l'|d'|le |la |les |un |une |des |du )/i,
+      articlesRegex: /^(l'|le |la |les |un |une |des )/i,
       contractions: null,
       termPlaceholder: "Наприклад, l'écureuil або à bientôt",
       supportsEnglishHint: true
@@ -633,14 +633,10 @@
       contractions: {
         "cannot": "can not", "can't": "can not", "won't": "will not",
         "i'm": "i am", "you're": "you are", "we're": "we are", "they're": "they are",
-        "he's": "he is", "she's": "she is", "it's": "it is", "that's": "that is",
-        "there's": "there is", "here's": "here is", "what's": "what is", "who's": "who is",
-        "where's": "where is", "how's": "how is", "let's": "let us",
+        "let's": "let us",
         "i'll": "i will", "you'll": "you will", "he'll": "he will", "she'll": "she will",
         "it'll": "it will", "we'll": "we will", "they'll": "they will",
         "i've": "i have", "you've": "you have", "we've": "we have", "they've": "they have",
-        "i'd": "i would", "you'd": "you would", "he'd": "he would", "she'd": "she would",
-        "we'd": "we would", "they'd": "they would",
         "don't": "do not", "doesn't": "does not", "didn't": "did not",
         "couldn't": "could not", "wouldn't": "would not", "shouldn't": "should not",
         "isn't": "is not", "aren't": "are not", "wasn't": "was not", "weren't": "were not",
@@ -945,6 +941,8 @@
     dailyReviewCounts: INITIAL_HISTORY.dailyReviewCounts,
     settings: INITIAL.settings || null,
     dailyNewLimit: resolveInitialDailyNewLimit(INITIAL.settings),
+    dailyNewLimitUpdatedAt: null,
+    dictVisibleLimit: 200,
     tab: "add",
     langFilter: "all",
     tagFilter: "",
@@ -966,6 +964,7 @@
     addTranslating: false,
     editTags: [],
     editCustomTag: "",
+    editLang: "fr",
     translateReqId: 0,
     addLastTranslatedTerm: "",
     // Study
@@ -1029,12 +1028,15 @@
     const compacted = compactReviewHistory(state.reviewLogs, state.dailyReviewCounts, nowMs);
     state.reviewLogs = compacted.reviewLogs;
     state.dailyReviewCounts = compacted.dailyReviewCounts;
+    const exportSettings = (!ANDROID && state.dailyNewLimitUpdatedAt)
+      ? { dailyNewCardsLimit: getDailyNewLimit(), updatedAt: state.dailyNewLimitUpdatedAt }
+      : null;
     return JSON.stringify({
       cards: state.cards,
       deletedCards: state.deletedCards,
       reviewLogs: state.reviewLogs,
       dailyReviewCounts: state.dailyReviewCounts,
-      settings: state.settings,
+      settings: exportSettings,
       serverTimestamp: new Date(nowMs).toISOString()
     });
   };
@@ -1055,6 +1057,8 @@
         state.addEN = "";
       }
       state.addLastTranslatedTerm = state.addTerm.trim();
+    } else {
+      toast("Не вдалося перекласти (перевір інтернет)");
     }
     renderAddDynamicFields();
   };
@@ -1074,6 +1078,7 @@
   }
 
   function markSaved() {
+    saveInFlight = false;
     const pill = document.getElementById("savePill");
     if (!pill) return;
     if (saveDirty) {
@@ -1088,6 +1093,7 @@
 
   let saveTimer = null;
   let saveDirty = false;
+  let saveInFlight = false;
   function flushSaveNow() {
     clearTimeout(saveTimer);
     saveTimer = null;
@@ -1101,11 +1107,12 @@
       } catch (e) {}
       return;
     }
+    saveInFlight = true;
     sendBridge("slovo://save");
   }
 
   window.__flushPendingSave = flushSaveNow;
-  window.__isSaveDirty = function() { return !!saveDirty; };
+  window.__isSaveDirty = function() { return Boolean(saveDirty || saveInFlight); };
   window.__closeModalIfOpen = function() {
     if (state.tagMgrOpen) {
       window.closeTagManager();
@@ -1177,7 +1184,7 @@
   function normalizeText(str) {
     return toNFC(str)
       .replace(/[’‘ʼ`]/g, "'")
-      .replace(/\s*\([^)]*\)\s*$/g, "")
+      .replace(/(?:\s+\([^)]*\)|^\([^)]*\)|\((?:m|f|masc|fem|fém|pl)\.?\))\s*$/i, "")
       .replace(/[.,!?;:"“”„«»…¡¿()\[\]\-–—]/g, " ")
       .trim()
       .split(/\s+/)
@@ -1187,12 +1194,47 @@
       .toLowerCase();
   }
 
+  const EN_AMBIG_S = {
+    "he's": "he", "she's": "she", "it's": "it",
+    "that's": "that", "there's": "there", "here's": "here",
+    "what's": "what", "who's": "who", "where's": "where", "how's": "how"
+  };
+  const EN_AMBIG_D = {
+    "i'd": "i", "you'd": "you", "he'd": "he",
+    "she'd": "she", "it'd": "it", "we'd": "we", "they'd": "they"
+  };
+
   function expandContractions(norm, lang) {
     const map = langCfg(lang).contractions;
     if (!map || !norm) return norm;
     return norm.split(" ").map(function(tok) {
       return map[tok] || tok;
     }).join(" ");
+  }
+
+  function areExpandedEquivalent(lhs, rhs, lang) {
+    if (lhs === rhs) return true;
+    if (lang !== "en") return false;
+    const a = lhs ? lhs.split(" ") : [];
+    const b = rhs ? rhs.split(" ") : [];
+    let i = 0;
+    let j = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i] === b[j]) {
+        i++; j++;
+      } else if (EN_AMBIG_S[a[i]] && j + 1 < b.length && b[j] === EN_AMBIG_S[a[i]] && (b[j + 1] === "is" || b[j + 1] === "has")) {
+        i++; j += 2;
+      } else if (EN_AMBIG_S[b[j]] && i + 1 < a.length && a[i] === EN_AMBIG_S[b[j]] && (a[i + 1] === "is" || a[i + 1] === "has")) {
+        i += 2; j++;
+      } else if (EN_AMBIG_D[a[i]] && j + 1 < b.length && b[j] === EN_AMBIG_D[a[i]] && (b[j + 1] === "would" || b[j + 1] === "had")) {
+        i++; j += 2;
+      } else if (EN_AMBIG_D[b[j]] && i + 1 < a.length && a[i] === EN_AMBIG_D[b[j]] && (a[i + 1] === "would" || a[i + 1] === "had")) {
+        i += 2; j++;
+      } else {
+        return false;
+      }
+    }
+    return i === a.length && j === b.length;
   }
 
   function stripDiacritics(str) {
@@ -1205,20 +1247,17 @@
     return str.replace(rx, "").trim();
   }
 
-  function expandSlashVariants(term) {
-    const str = String(term || "");
-    const out = [str];
-    if (str.indexOf("/") === -1) return out;
+  function expandAttachedSuffixes(str) {
+    if (str.indexOf("(") === -1) return str;
+    return str.replace(/([^\s()/]+)\(([^)\s/]{1,6})\)/g, function(full, stem, suf) {
+      if (/^(?:m|f|masc|fem|fém|pl)\.?$/i.test(suf)) return full;
+      return stem + "/" + stem + suf;
+    });
+  }
 
-    if (/\s+\/\s*|\s*\/\s+/.test(str)) {
-      str.split("/").forEach(function(part) {
-        const clean = toNFC(part).trim();
-        if (clean && out.indexOf(clean) === -1) out.push(clean);
-      });
-      return out;
-    }
-
-    const tokens = str.split(/\s+/).filter(Boolean);
+  function expandInlineTokenSlashes(phrase) {
+    if (phrase.indexOf("/") === -1) return [phrase];
+    const tokens = phrase.split(/\s+/).filter(Boolean);
     let combos = [[]];
     for (let t = 0; t < tokens.length; t++) {
       const token = tokens[t];
@@ -1239,9 +1278,26 @@
         combos[i].push(token);
       }
     }
-    for (let i = 0; i < combos.length; i++) {
-      const phrase = combos[i].join(" ");
-      if (phrase && out.indexOf(phrase) === -1) out.push(phrase);
+    return combos.map(function(parts) { return parts.join(" "); }).filter(Boolean);
+  }
+
+  function expandSlashVariants(term) {
+    const str = String(term || "");
+    const out = [str];
+    if (str.indexOf("/") === -1 && str.indexOf("(") === -1) return out;
+
+    const expanded = expandAttachedSuffixes(str);
+    const spacedParts = expanded
+      .replace(/\s+\/\s*|\s*\/\s+/g, "\u0000")
+      .split("\u0000")
+      .map(function(p) { return toNFC(p).trim(); })
+      .filter(Boolean);
+
+    for (let i = 0; i < spacedParts.length; i++) {
+      const cands = expandInlineTokenSlashes(spacedParts[i]);
+      for (let j = 0; j < cands.length; j++) {
+        if (out.indexOf(cands[j]) === -1) out.push(cands[j]);
+      }
     }
     return out;
   }
@@ -1250,11 +1306,11 @@
     const expNorm = normalizeText(expected);
     if (!expNorm) return { kind: "incorrect", note: "Правильна відповідь:" };
     const expExp = expandContractions(expNorm, lang);
-    if (expNorm === actNorm || expExp === actExp) {
+    if (expNorm === actNorm || areExpandedEquivalent(expExp, actExp, lang)) {
       return { kind: "exact", note: "Точний збіг!" };
     }
     if (stripDiacritics(expNorm) === stripDiacritics(actNorm) ||
-        stripDiacritics(expExp) === stripDiacritics(actExp)) {
+        areExpandedEquivalent(stripDiacritics(expExp), stripDiacritics(actExp), lang)) {
       return { kind: "near", note: "Майже! Перевір діакритичні знаки." };
     }
     if (langCfg(lang).articlesRegex) {
@@ -1321,18 +1377,25 @@
   }
 
   function isOptionalDiffPunct(ch) {
-    return /[.,!?;:"“”„«»…¡¿()\[\]]/.test(ch);
+    return /[.,!?;:"“”„«»…¡¿()\[\]\-–—]/.test(ch);
   }
 
   function computeCharDiff(expected, actual) {
     const expChars = Array.from(toNFC(expected).trim());
     const actNorm = toNFC(actual).trim().replace(/\s+/g, " ");
-    const actChars = Array.from(actNorm);
+    const rawActChars = Array.from(actNorm);
+    const actLimit = Math.min(rawActChars.length, Math.min(512, Math.max(expChars.length * 2, 256)));
+    const actChars = rawActChars.slice(0, actLimit);
     const m = expChars.length;
     const n = actChars.length;
     if (m === 0) return [];
     const expKeys = expChars.map(comparableDiffChar);
     const actKeys = actChars.map(comparableDiffChar);
+    if (m * n > 40000) {
+      return expChars.map(function(ch, idx) {
+        return { ch: ch, ok: (idx < actKeys.length && expKeys[idx] === actKeys[idx]) || isOptionalDiffPunct(ch) };
+      });
+    }
     const dp = new Array(m + 1);
     for (let i = 0; i <= m; i++) dp[i] = new Array(n + 1).fill(0);
     for (let i = m - 1; i >= 0; i--) {
@@ -1559,7 +1622,7 @@
     let studied = 0;
     state.cards.forEach(function(c) {
       const cnt = todayByCard[String(c.id)] || 0;
-      if (cnt > 0 && (c.reviewCount || 0) <= cnt) studied++;
+      if (cnt > 0 && (c.reviewCount || 0) > 0 && (c.reviewCount || 0) <= cnt) studied++;
     });
     return studied;
   }
@@ -1582,14 +1645,25 @@
     return Math.max(0, newDue - quota);
   }
 
+  const FR_NON_NOUN_PREFIXES = [
+    "un peu", "une fois", "la plupart", "le plus", "le moins", "le mieux",
+    "le même", "la même", "un autre", "une autre",
+    "le faire", "la faire", "le voir", "la voir", "le dire", "la dire",
+    "le prendre", "la prendre", "le mettre", "la mettre"
+  ];
+
   function detectFrenchGender(card) {
     if (!card || card.language !== "fr") return null;
     const lower = toNFC(card.term || "").trim().toLowerCase().replace(/\u2019/g, "'");
     if (!lower) return null;
     if (/(?:\(m\.?\)|\(masc\.?\))/.test(lower)) return "m";
     if (/(?:\(f\.?\)|\(fem\.?\)|\(fém\.?\))/.test(lower)) return "f";
-    if (/^(?:le |un |du |au )/.test(lower)) return "m";
-    if (/^(?:la |une |de la |à la )/.test(lower)) return "f";
+    for (let i = 0; i < FR_NON_NOUN_PREFIXES.length; i++) {
+      const p = FR_NON_NOUN_PREFIXES[i];
+      if (lower === p || lower.indexOf(p + " ") === 0) return null;
+    }
+    if (/^(?:le |un )/.test(lower)) return "m";
+    if (/^(?:la |une )/.test(lower)) return "f";
     return null;
   }
 
@@ -1853,8 +1927,13 @@
     if (state.studyQueue.length === 0 && !state.studyCram) {
       refreshStudyQueue();
     }
-    const queue = state.studyQueue.filter(function(id) { return !!findCard(id); });
+    let queue = state.studyQueue.filter(function(id) { return !!findCard(id); });
     state.studyQueue = queue;
+    if (queue.length === 0 && state.studyCram) {
+      state.studyCram = false;
+      refreshStudyQueue();
+      queue = state.studyQueue;
+    }
 
     if (queue.length === 0) {
       const totalFiltered = state.cards.filter(matchesFilter).length;
@@ -2292,13 +2371,17 @@
         if (diff >= 1 && diff < 7) buckets[diff]++;
       }
     });
+    const curLimit = getDailyNewLimit();
     const qToday = remainingNewCardsQuota();
-    const newToday = qToday === null ? newDueAll : Math.min(newDueAll, qToday);
+    let remainingNew = newDueAll;
     const wk = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд"];
     const fcItems = [];
     let maxFc = 1;
     for (let i = 0; i < 7; i++) {
-      const n = i === 0 ? newToday : 0;
+      const n = i === 0
+        ? (qToday === null ? remainingNew : Math.min(remainingNew, qToday))
+        : (curLimit <= 0 ? 0 : Math.min(remainingNew, curLimit));
+      remainingNew -= n;
       const tot = buckets[i] + n;
       if (tot > maxFc) maxFc = tot;
       const d = new Date(todayStart.getTime());
@@ -2319,9 +2402,9 @@
         '<span class="muted" style="font-size:10px">' + f.lbl + '</span></div>';
     }).join("") + '</div>';
 
-    const curLimit = getDailyNewLimit();
+    const curLimitVal = getDailyNewLimit();
     const limitOpts = [5, 10, 15, 20, 30, 0].map(function(v) {
-      return '<option value="' + v + '"' + (curLimit === v ? ' selected' : '') + '>' + (v === 0 ? 'Без ліміту' : v + ' нових/день') + '</option>';
+      return '<option value="' + v + '"' + (curLimitVal === v ? ' selected' : '') + '>' + (v === 0 ? 'Без ліміту' : v + ' нових/день') + '</option>';
     }).join("");
 
     return '<div class="card">' +
@@ -2337,6 +2420,8 @@
       '<span><span class="stage-dot" style="background:#0a84ff"></span>Нові за лімітом</span></div>' +
       '</div>';
   }
+
+  const DICT_PAGE_SIZE = 200;
 
   function renderDictItemsHTML() {
     const q = toNFC(state.search).trim().toLowerCase();
@@ -2355,8 +2440,10 @@
     if (list.length === 0) {
       return '<div class="empty"><p class="muted">Нічого не знайдено</p></div>';
     }
+    const visibleLimit = Math.max(DICT_PAGE_SIZE, state.dictVisibleLimit || DICT_PAGE_SIZE);
+    const slice = list.slice(0, visibleLimit);
     const nowMs = Date.now();
-    return list.map(function(c) {
+    const itemsHTML = slice.map(function(c) {
       const sid = safeId(c.id);
       const stage = maturityStage(c);
       const badgeCls = stage === "Засвоєне" ? "badge-mastered" : (stage === "Вивчається" ? "badge-learning" : "");
@@ -2386,6 +2473,11 @@
         '<button class="btn btn-secondary btn-sm" onclick="openEditModal(\'' + sid + '\')">✎</button>' +
         '</div>';
     }).join("");
+    const remaining = list.length - slice.length;
+    if (remaining > 0) {
+      return itemsHTML + '<button type="button" class="btn btn-secondary" style="width:100%;margin-top:10px" onclick="showMoreDictItems()">Показати ще (' + remaining + ')</button>';
+    }
+    return itemsHTML;
   }
 
   function renderDictTab() {
@@ -2446,6 +2538,12 @@
     });
   }
 
+  function notifyAndroidModalState() {
+    if (ANDROID && typeof ANDROID.setModalOpen === "function") {
+      try { ANDROID.setModalOpen(Boolean(state.tagMgrOpen || state.editingId)); } catch (e) {}
+    }
+  }
+
   function renderModal() {
     const root = document.getElementById("modalRoot");
     if (state.tagMgrOpen) {
@@ -2482,22 +2580,42 @@
         '<div style="max-height:52vh;overflow-y:auto">' + rowsHTML + '</div>' +
         '<p class="muted" style="font-size:12px;margin:10px 0 0">Перейменування в назву існуючого тегу автоматично об’єднує їх.</p>' +
         '</div></div>';
+      notifyAndroidModalState();
       return;
     }
-    if (!state.editingId) { root.innerHTML = ""; return; }
+    if (!state.editingId) {
+      root.innerHTML = "";
+      notifyAndroidModalState();
+      return;
+    }
     const card = findCard(state.editingId);
-    if (!card) { state.editingId = null; root.innerHTML = ""; return; }
+    if (!card) {
+      state.editingId = null;
+      root.innerHTML = "";
+      notifyAndroidModalState();
+      return;
+    }
     const sid = safeId(card.id);
+    const editLang = state.editLang || card.language || "fr";
+    const langPills = '<div class="pill-row" style="margin-bottom:10px">' +
+      LANG_KEYS.map(function(k) {
+        const cfg = langCfg(k);
+        return '<button type="button" class="pill' + (editLang === k ? ' active' : '') + '" onclick="setEditLang(\'' + k + '\')">' + cfg.flag + ' ' + cfg.label + '</button>';
+      }).join("") + '</div>';
+    const enFieldHTML = langCfg(editLang).supportsEnglishHint
+      ? '<label class="field-label"><span>🇬🇧 Підказка (для FR)</span></label>' +
+        '<input id="edEN" type="text" value="' + esc(card.englishHint || "") + '">'
+      : '';
     root.innerHTML = '<div class="modal-backdrop" onclick="if(event.target===this)closeModal()">' +
       '<div class="modal-sheet">' +
       '<div class="row-between" style="margin-bottom:10px"><strong>Редагувати слово</strong><button class="btn btn-secondary btn-sm" onclick="closeModal()">Закрити</button></div>' +
+      langPills +
       '<label class="field-label"><span>Слово</span></label>' +
       '<input id="edTerm" type="text" value="' + esc(card.term) + '" oninput="onEditTermInput(this.value)">' +
       '<div id="edDupWarning"></div>' +
       '<label class="field-label"><span>🇺🇦 Переклад</span></label>' +
       '<input id="edUA" type="text" value="' + esc(card.translationUA) + '">' +
-      '<label class="field-label"><span>🇬🇧 Підказка (для FR)</span></label>' +
-      '<input id="edEN" type="text" value="' + esc(card.englishHint || "") + '">' +
+      enFieldHTML +
       '<label class="field-label"><span>Приклад</span></label>' +
       '<input id="edEx" type="text" value="' + esc(card.example || "") + '">' +
       '<label class="field-label"><span>Теги (необов’язково)</span></label>' +
@@ -2510,6 +2628,7 @@
       '<button class="btn btn-secondary" onclick="resetCardProgress(\'' + sid + '\')">Скинути</button>' +
       '<button id="edSaveBtn" class="btn btn-primary" style="flex:1" onclick="saveEditCard(\'' + sid + '\')">Зберегти</button>' +
       '</div></div></div>';
+    notifyAndroidModalState();
   }
 
   function render() {
@@ -2525,6 +2644,7 @@
 
   // Global handlers
   window.switchTab = function(tab) {
+    clearTimeout(searchDebounceTimer);
     flushSaveNow();
     state.tab = tab;
     state.studyRevealed = false;
@@ -2539,6 +2659,7 @@
   };
   window.setLangFilter = function(f) {
     state.langFilter = f;
+    state.dictVisibleLimit = DICT_PAGE_SIZE;
     state.studyCram = false;
     state.studyRevealed = false;
     refreshStudyQueue();
@@ -2551,6 +2672,7 @@
   };
   window.setTagFilter = function(tag) {
     state.tagFilter = normalizeTag(tag);
+    state.dictVisibleLimit = DICT_PAGE_SIZE;
     state.studyCram = false;
     state.studyRevealed = false;
     refreshStudyQueue();
@@ -2732,8 +2854,8 @@
     if (!ch) return;
     const input = document.getElementById("addTerm");
     if (!input) return;
-    const start = input.selectionStart || state.addTerm.length;
-    const end = input.selectionEnd || start;
+    const start = typeof input.selectionStart === "number" ? input.selectionStart : state.addTerm.length;
+    const end = typeof input.selectionEnd === "number" ? input.selectionEnd : start;
     state.addTerm = state.addTerm.slice(0, start) + ch + state.addTerm.slice(end);
     input.value = state.addTerm;
     input.focus();
@@ -2748,8 +2870,8 @@
     const input = document.getElementById("spellInput");
     if (!input) return;
     state.spellInput = input.value;
-    const start = input.selectionStart || state.spellInput.length;
-    const end = input.selectionEnd || start;
+    const start = typeof input.selectionStart === "number" ? input.selectionStart : state.spellInput.length;
+    const end = typeof input.selectionEnd === "number" ? input.selectionEnd : start;
     state.spellInput = state.spellInput.slice(0, start) + ch + state.spellInput.slice(end);
     input.value = state.spellInput;
     input.focus();
@@ -2758,7 +2880,15 @@
   window.pickAltIdx = function(idx) {
     const alt = state.addAlternatives[idx];
     if (!alt) return;
-    state.addUA = alt;
+    const current = toNFC(state.addUA).trim();
+    if (!current) {
+      state.addUA = alt;
+    } else {
+      const existing = current.split(",").map(function(s) { return s.trim().toLowerCase(); });
+      if (existing.indexOf(toNFC(alt).trim().toLowerCase()) === -1) {
+        state.addUA = current + ", " + alt;
+      }
+    }
     state.addUserEditedUA = true;
     renderAddDynamicFields();
   };
@@ -2841,6 +2971,19 @@
   window.gradeStudyCard = function(id, grade) {
     const idx = state.cards.findIndex(function(c) { return String(c.id) === String(id); });
     if (idx === -1) return;
+    if (state.studyCram) {
+      const currentId = state.studyQueue.shift();
+      if (grade === 1 && currentId !== undefined) {
+        state.studyQueue.push(currentId);
+      }
+      state.studyRevealed = false;
+      if (state.studyQueue.length === 0) {
+        state.studyCram = false;
+        refreshStudyQueue();
+      }
+      render();
+      return;
+    }
     const nowMs = Date.now();
     const updated = sm2Schedule(state.cards[idx], grade, nowMs);
     state.cards[idx] = updated;
@@ -2852,7 +2995,7 @@
       mode: "flashcard"
     });
     state.studyQueue.shift();
-    if (grade === 1 && !state.studyCram) {
+    if (grade === 1) {
       state.studyQueue.push(updated.id);
     }
     state.studyRevealed = false;
@@ -2880,6 +3023,13 @@
   };
   window.setDictSort = function(val) {
     state.dictSort = val || "newest";
+    state.dictVisibleLimit = DICT_PAGE_SIZE;
+    const wrap = document.getElementById("dictItemsWrap");
+    if (wrap) wrap.innerHTML = renderDictItemsHTML();
+    else render();
+  };
+  window.showMoreDictItems = function() {
+    state.dictVisibleLimit = (state.dictVisibleLimit || DICT_PAGE_SIZE) + DICT_PAGE_SIZE;
     const wrap = document.getElementById("dictItemsWrap");
     if (wrap) wrap.innerHTML = renderDictItemsHTML();
     else render();
@@ -2899,11 +3049,7 @@
     if (ANDROID && typeof ANDROID.setDailyNewLimit === "function") {
       try { ANDROID.setDailyNewLimit(n); } catch (e) {}
     } else {
-      if (!state.settings || typeof state.settings !== "object") {
-        state.settings = { dailyNewCardsLimit: n };
-      } else {
-        state.settings.dailyNewCardsLimit = n;
-      }
+      state.dailyNewLimitUpdatedAt = new Date().toISOString();
       saveState(120);
       try { localStorage.setItem("slovo_daily_new_limit", String(n)); } catch (e) {}
     }
@@ -3068,13 +3214,21 @@
     }
     render();
   };
+  let searchDebounceTimer = null;
   window.onSearchInput = function(val) {
     state.search = val;
-    const wrap = document.getElementById("dictItemsWrap");
-    if (wrap) {
-      wrap.innerHTML = renderDictItemsHTML();
+    state.dictVisibleLimit = DICT_PAGE_SIZE;
+    clearTimeout(searchDebounceTimer);
+    const apply = function() {
+      if (state.tab !== "dict") return;
+      const wrap = document.getElementById("dictItemsWrap");
+      if (wrap) wrap.innerHTML = renderDictItemsHTML();
+      else render();
+    };
+    if (state.cards.length > 300) {
+      searchDebounceTimer = setTimeout(apply, 90);
     } else {
-      render();
+      apply();
     }
   };
   window.openTagManager = function() {
@@ -3187,6 +3341,7 @@
     state.editingId = id;
     state.editTags = normalizeTags(card.tags);
     state.editCustomTag = "";
+    state.editLang = card.language || "fr";
     renderModal();
   };
   window.closeModal = function() {
@@ -3195,10 +3350,29 @@
     state.editCustomTag = "";
     renderModal();
   };
+  window.setEditLang = function(lang) {
+    if (!LANG_CONFIG[lang]) return;
+    const termEl = document.getElementById("edTerm");
+    const uaEl = document.getElementById("edUA");
+    const enEl = document.getElementById("edEN");
+    const exEl = document.getElementById("edEx");
+    const customEl = document.getElementById("edCustomTags");
+    const savedTerm = termEl ? termEl.value : null;
+    const savedUA = uaEl ? uaEl.value : null;
+    const savedEN = enEl ? enEl.value : null;
+    const savedEx = exEl ? exEl.value : null;
+    if (customEl) state.editCustomTag = customEl.value;
+    state.editLang = lang;
+    renderModal();
+    if (savedTerm !== null) { const el = document.getElementById("edTerm"); if (el) el.value = savedTerm; window.onEditTermInput(savedTerm); }
+    if (savedUA !== null) { const el = document.getElementById("edUA"); if (el) el.value = savedUA; }
+    if (savedEN !== null) { const el = document.getElementById("edEN"); if (el) el.value = savedEN; }
+    if (savedEx !== null) { const el = document.getElementById("edEx"); if (el) el.value = savedEx; }
+  };
   window.onEditTermInput = function(val) {
     const card = state.editingId ? findCard(state.editingId) : null;
     if (!card) return;
-    const dup = findDuplicate(val, card.language, card.id);
+    const dup = findDuplicate(val, state.editLang || card.language, card.id);
     const wrap = document.getElementById("edDupWarning");
     if (wrap) {
       wrap.innerHTML = dup ? '<div class="warn-box">Таке слово вже є у словнику: ' + esc(dup.term) + ' — ' + esc(dup.translationUA) + '</div>' : "";
@@ -3209,23 +3383,29 @@
   window.saveEditCard = function(id) {
     const idx = state.cards.findIndex(function(c) { return String(c.id) === String(id); });
     if (idx === -1) return;
+    const oldCard = state.cards[idx];
+    const editLang = state.editLang || oldCard.language;
     const term = toNFC(document.getElementById("edTerm").value || "").trim();
     const ua = toNFC(document.getElementById("edUA").value || "").trim();
-    const en = toNFC(document.getElementById("edEN").value || "").trim();
+    const enEl = document.getElementById("edEN");
+    const en = enEl ? toNFC(enEl.value || "").trim() : toNFC(oldCard.englishHint || "").trim();
     const ex = toNFC(document.getElementById("edEx").value || "").trim();
     const tagEl = document.getElementById("edCustomTags");
     const finalTags = normalizeTags(state.editTags.concat(parseTagsInput(tagEl ? tagEl.value : state.editCustomTag)));
     if (!term || !ua) return;
-    const dup = findDuplicate(term, state.cards[idx].language, id);
+    const dup = findDuplicate(term, editLang, id);
     if (dup) {
       window.onEditTermInput(term);
       toast("Таке слово вже є у словнику");
       return;
     }
-    const updated = Object.assign({}, state.cards[idx], {
+    const termChanged = normalizeText(term) !== normalizeText(oldCard.term);
+    const updated = Object.assign({}, oldCard, {
       term: term,
       translationUA: ua,
-      englishHint: langCfg(state.cards[idx].language).supportsEnglishHint && en ? en : null,
+      language: editLang,
+      alternatives: termChanged ? [] : (Array.isArray(oldCard.alternatives) ? oldCard.alternatives : []),
+      englishHint: langCfg(editLang).supportsEnglishHint && en ? en : null,
       example: ex || null,
       tags: finalTags,
       updatedAt: new Date().toISOString()
@@ -3265,6 +3445,10 @@
     const updated = state.deletedCards.concat([{ id: String(id), deletedAt: nowIso }]);
     state.deletedCards = normalizeAndPruneDeletedCards(updated, null, nowIso, nowMs);
     state.editingId = null;
+    state.studyQueue = state.studyQueue.filter(function(cid) { return String(cid) !== String(id); });
+    if (state.studyCram && state.studyQueue.length === 0) {
+      state.studyCram = false;
+    }
     refreshStudyQueue();
     saveState();
     toast("Видалено");

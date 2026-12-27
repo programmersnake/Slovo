@@ -453,6 +453,9 @@ struct StudySessionView: View {
             if let responder = win.firstResponder, responder is NSTextView {
                 return event
             }
+            guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else {
+                return event
+            }
             guard let card = currentCard else { return event }
 
             if event.keyCode == 49 && !isRevealed { // Space
@@ -464,7 +467,7 @@ struct StudySessionView: View {
                     submitGrade(card: card, grade: grade)
                     return nil
                 }
-                if event.charactersIgnoringModifiers?.lowercased() == "r" {
+                if event.keyCode == 15 || event.charactersIgnoringModifiers?.lowercased() == "r" {
                     speech.speak(card.term, language: card.language)
                     return nil
                 }
@@ -482,6 +485,13 @@ struct StudySessionView: View {
     }
 
     private func gradeFromKeyEvent(_ event: NSEvent) -> ReviewGrade? {
+        switch event.keyCode {
+        case 18, 83: return .again
+        case 19, 84: return .hard
+        case 20, 85: return .good
+        case 21, 86: return .easy
+        default: break
+        }
         switch event.charactersIgnoringModifiers {
         case "1": return .again
         case "2": return .hard

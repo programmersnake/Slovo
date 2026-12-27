@@ -132,6 +132,36 @@ public enum TranslationService {
         }
     }
 
+    public static func extractMyMemoryTranslation(from data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        if let status = json["responseStatus"] {
+            if let code = status as? Int, code != 200 {
+                return nil
+            }
+            if let codeStr = status as? String, codeStr.trimmingCharacters(in: .whitespacesAndNewlines) != "200" {
+                return nil
+            }
+        }
+        if let quotaFinished = json["quotaFinished"] as? Bool, quotaFinished {
+            return nil
+        }
+        guard let responseData = json["responseData"] as? [String: Any],
+              let translated = responseData["translatedText"] as? String else {
+            return nil
+        }
+        let clean = translated.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        let upper = clean.uppercased()
+        if upper.hasPrefix("MYMEMORY WARNING") ||
+            upper.hasPrefix("INVALID LANGUAGE PAIR") ||
+            upper.contains("PLEASE SELECT TWO DISTINCT LANGUAGES") {
+            return nil
+        }
+        return clean
+    }
+
     private static func fetchMyMemoryFallback(
         text: String,
         source: String,
@@ -149,13 +179,7 @@ public enum TranslationService {
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 return nil
             }
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let responseData = json["responseData"] as? [String: Any],
-                  let translated = responseData["translatedText"] as? String else {
-                return nil
-            }
-            let clean = translated.trimmingCharacters(in: .whitespacesAndNewlines)
-            return clean.isEmpty ? nil : clean
+            return extractMyMemoryTranslation(from: data)
         } catch {
             return nil
         }

@@ -12,6 +12,30 @@ struct MenuBarPopoverView: View {
 
             Divider()
 
+            if let loadError = store.lastLoadError {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .font(.caption)
+                    Text(loadError)
+                        .font(.caption2)
+                        .lineLimit(2)
+                    Spacer()
+                    Button {
+                        store.dismissLoadError()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.14))
+                Divider()
+            }
+
             Group {
                 switch coordinator.selectedPopoverTab {
                 case .add:

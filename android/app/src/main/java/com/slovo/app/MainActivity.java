@@ -5,17 +5,27 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.speech.tts.TextToSpeech;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.Toast;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -33,6 +43,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Thin Android WebView launcher for Slovo.
@@ -48,22 +60,55 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private static final String APP_ASSET_URL = "file:///android_asset/index.html";
     private static final String APP_ASSET_PREFIX = "file:///android_asset/";
 
+    private FrameLayout rootContainer;
     private WebView webView;
     private SlovoStorageEngine storage;
     private TextToSpeech tts;
     private boolean ttsReady = false;
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private boolean missingVoiceWarned = false;
+    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService translateExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService httpExecutor = Executors.newFixedThreadPool(2);
+    private final AtomicInteger latestTranslateReqId = new AtomicInteger(0);
+    private Object api33BackHelper;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        applySystemBarAppearance();
 
         storage = new SlovoStorageEngine(getFilesDir());
         tts = new TextToSpeech(this, this);
 
+        rootContainer = new FrameLayout(this);
+        rootContainer.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        rootContainer.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars()
+                                | WindowInsets.Type.displayCutout()
+                                | WindowInsets.Type.ime()
+                );
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return WindowInsets.CONSUMED;
+            }
+            v.setPadding(
+                    insets.getSystemWindowInsetLeft(),
+                    insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(),
+                    insets.getSystemWindowInsetBottom()
+            );
+            return insets.consumeSystemWindowInsets();
+        });
+
         webView = new WebView(this);
+        webView.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -90,10 +135,22 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             }
         });
         webView.addJavascriptInterface(new Bridge(), "SlovoAndroid");
-        webView.setBackgroundColor(isDarkMode() ? Color.parseColor("#0C0D10") : Color.parseColor("#F4F5F7"));
-        setContentView(webView);
+        rootContainer.addView(webView);
+        setContentView(rootContainer);
+        applySystemBarAppearance();
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            api33BackHelper = new Api33BackHelper(this, () ->
+                    postJs("window.__closeModalIfOpen && window.__closeModalIfOpen()"));
+        }
 
         webView.loadUrl(APP_ASSET_URL);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applySystemBarAppearance();
     }
 
     @Override
@@ -125,13 +182,23 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
     @Override
     protected void onDestroy() {
-        executor.shutdownNow();
+        if (Build.VERSION.SDK_INT >= 33 && api33BackHelper != null) {
+            ((Api33BackHelper) api33BackHelper).unregister();
+        }
+        ioExecutor.shutdownNow();
+        translateExecutor.shutdownNow();
+        httpExecutor.shutdownNow();
         if (tts != null) {
             tts.stop();
             tts.shutdown();
         }
         if (webView != null) {
+            ViewParent parent = webView.getParent();
+            if (parent instanceof ViewGroup) {
+                ((ViewGroup) parent).removeView(webView);
+            }
             webView.destroy();
+            webView = null;
         }
         super.onDestroy();
     }
@@ -144,11 +211,11 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         }
         Uri uri = data.getData();
         if (requestCode == REQ_IMPORT_FILE) {
-            executor.execute(() -> handleImportUri(uri));
+            ioExecutor.execute(() -> handleImportUri(uri));
         } else if (requestCode == REQ_EXPORT_JSON) {
-            executor.execute(() -> handleExportUri(uri, false));
+            ioExecutor.execute(() -> handleExportUri(uri, false));
         } else if (requestCode == REQ_EXPORT_TSV) {
-            executor.execute(() -> handleExportUri(uri, true));
+            ioExecutor.execute(() -> handleExportUri(uri, true));
         }
     }
 
@@ -213,10 +280,30 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
     @SuppressWarnings("deprecation")
     private void applySystemBarAppearance() {
+        boolean dark = isDarkMode();
+        int bgColor = Color.parseColor(dark ? "#0C0D10" : "#F4F5F7");
+        int barColor = Color.parseColor(dark ? "#17191F" : "#FFFFFF");
+        if (rootContainer != null) {
+            rootContainer.setBackgroundColor(barColor);
+        }
+        if (webView != null) {
+            webView.setBackgroundColor(bgColor);
+        }
         Window window = getWindow();
         if (window == null) return;
-        boolean dark = isDarkMode();
-        int barColor = Color.parseColor(dark ? "#17191F" : "#FFFFFF");
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(dark ? 0 : mask, mask);
+            }
+            if (Build.VERSION.SDK_INT < 35) {
+                window.setStatusBarColor(barColor);
+                window.setNavigationBarColor(barColor);
+            }
+            return;
+        }
         window.setStatusBarColor(barColor);
         window.setNavigationBarColor(barColor);
         View decor = window.getDecorView();
@@ -229,6 +316,36 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         }
         decor.setSystemUiVisibility(flags);
+    }
+
+    /**
+     * Isolated API 33+ helper so older ART verifiers (API 26–32) never resolve OnBackInvokedCallback.
+     */
+    @SuppressLint("NewApi")
+    private static final class Api33BackHelper {
+        private final Activity activity;
+        private final OnBackInvokedCallback callback;
+        private boolean registered = false;
+
+        Api33BackHelper(Activity activity, Runnable onBack) {
+            this.activity = activity;
+            this.callback = onBack::run;
+        }
+
+        void setActive(boolean active) {
+            OnBackInvokedDispatcher dispatcher = activity.getOnBackInvokedDispatcher();
+            if (active && !registered) {
+                dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+                registered = true;
+            } else if (!active && registered) {
+                dispatcher.unregisterOnBackInvokedCallback(callback);
+                registered = false;
+            }
+        }
+
+        void unregister() {
+            setActive(false);
+        }
     }
 
     private static String readAllUtf8(InputStream is, int maxBytes) throws Exception {
@@ -316,23 +433,14 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         }
     }
 
-    @SuppressWarnings("unchecked")
     private Map<String, Object> fetchMyMemory(String text, String src, String dst) {
         try {
             String urlStr = "https://api.mymemory.translated.net/get?q="
                     + URLEncoder.encode(text, "UTF-8")
                     + "&langpair=" + URLEncoder.encode(src + "|" + dst, "UTF-8");
             String body = httpGet(urlStr);
-            if (body == null) return null;
-            Object parsed = SlovoJson.parse(body);
-            if (!(parsed instanceof Map)) return null;
-            Map<String, Object> root = (Map<String, Object>) parsed;
-            if (!(root.get("responseData") instanceof Map)) return null;
-            Map<String, Object> data = (Map<String, Object>) root.get("responseData");
-            Object translated = data.get("translatedText");
-            if (!(translated instanceof String)) return null;
-            String clean = ((String) translated).trim();
-            if (clean.isEmpty()) return null;
+            String clean = SlovoStorageEngine.extractMyMemoryTranslation(body);
+            if (clean == null) return null;
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("text", clean);
             out.put("alternatives", new ArrayList<String>());
@@ -387,13 +495,31 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         }
 
         @JavascriptInterface
+        public void setModalOpen(boolean open) {
+            if (Build.VERSION.SDK_INT >= 33 && api33BackHelper != null) {
+                runOnUiThread(() -> ((Api33BackHelper) api33BackHelper).setActive(open));
+            }
+        }
+
+        @JavascriptInterface
         public void speak(String text, String localeTag, boolean slow) {
             runOnUiThread(() -> {
                 if (!ttsReady || tts == null || text == null || text.trim().isEmpty()) {
                     return;
                 }
                 Locale locale = Locale.forLanguageTag(localeTag == null ? "fr-FR" : localeTag);
-                tts.setLanguage(locale);
+                int langResult = tts.setLanguage(locale);
+                if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    if (!missingVoiceWarned) {
+                        missingVoiceWarned = true;
+                        Toast.makeText(
+                                MainActivity.this,
+                                "Немає офлайн-голосу для " + locale.getLanguage().toUpperCase(Locale.ROOT),
+                                Toast.LENGTH_SHORT
+                        ).show();
+                    }
+                    return;
+                }
                 tts.setSpeechRate(slow ? 0.32f : 0.92f);
                 tts.speak(text.trim(), TextToSpeech.QUEUE_FLUSH, null, "slovo_" + System.currentTimeMillis());
             });
@@ -401,12 +527,33 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
         @JavascriptInterface
         public void translateAsync(String lang, boolean wantsEnglishHint, int reqId, String query) {
-            executor.execute(() -> {
+            latestTranslateReqId.set(reqId);
+            translateExecutor.execute(() -> {
+                if (reqId < latestTranslateReqId.get()) {
+                    return;
+                }
+                String src = (lang == null || lang.trim().isEmpty()) ? "fr" : lang.trim().toLowerCase(Locale.ROOT);
+                Future<Map<String, Object>> uaFuture = httpExecutor.submit(() -> translatePair(query, src, "uk"));
+                Future<Map<String, Object>> enFuture = wantsEnglishHint
+                        ? httpExecutor.submit(() -> translatePair(query, src, "en"))
+                        : null;
+                Map<String, Object> uaRes = null;
+                Map<String, Object> enRes = null;
+                try {
+                    uaRes = uaFuture.get();
+                } catch (Exception ignored) {
+                }
+                if (enFuture != null) {
+                    try {
+                        enRes = enFuture.get();
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (reqId < latestTranslateReqId.get()) {
+                    return;
+                }
                 Map<String, Object> res = new LinkedHashMap<>();
                 res.put("id", reqId);
-                String src = (lang == null || lang.trim().isEmpty()) ? "fr" : lang.trim().toLowerCase(Locale.ROOT);
-                Map<String, Object> uaRes = translatePair(query, src, "uk");
-                Map<String, Object> enRes = wantsEnglishHint ? translatePair(query, src, "en") : null;
                 if (uaRes == null && enRes == null) {
                     res.put("ok", false);
                 } else {

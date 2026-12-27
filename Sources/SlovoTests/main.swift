@@ -1651,6 +1651,275 @@ func runAllTests() async {
         print("✓ Daily new-card limit, French gender badges, analytics, sorting & backup restore tests passed")
     }
 
+    // 14. Critical audit regressions: Cram mode, settings isolation, MyMemory guard, linguistics, forecast & cursor 0
+    do {
+        // 14a. MyMemory quota / warning guard
+        let quota429 = Data(#"{"responseData":{"translatedText":"MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY"},"responseStatus":429,"quotaFinished":true}"#.utf8)
+        assertTrue(TranslationService.extractMyMemoryTranslation(from: quota429) == nil, "MyMemory 429 warning must be rejected")
+        let warningOnly200 = Data(#"{"responseData":{"translatedText":"MYMEMORY WARNING: SOMETHING"},"responseStatus":200}"#.utf8)
+        assertTrue(TranslationService.extractMyMemoryTranslation(from: warningOnly200) == nil, "MyMemory warning text must be rejected even with 200")
+        let validMM = Data(#"{"responseData":{"translatedText":"привіт"},"responseStatus":200,"quotaFinished":false}"#.utf8)
+        assertEqual(TranslationService.extractMyMemoryTranslation(from: validMM), "привіт", "Valid MyMemory 200 translation must pass")
+
+        // 14b. Linguistic fixes
+        assertEqual(SpellingChecker.check(expected: "ami(e)", actual: "ami", language: .french), .exact, "ami(e) must accept ami")
+        assertEqual(SpellingChecker.check(expected: "ami(e)", actual: "amie", language: .french), .exact, "ami(e) must accept amie")
+        assertEqual(SpellingChecker.check(expected: "un/une ami / copain", actual: "un ami", language: .french), .exact, "Mixed slash must accept un ami")
+        assertEqual(SpellingChecker.check(expected: "un/une ami / copain", actual: "une ami", language: .french), .exact, "Mixed slash must accept une ami")
+        assertEqual(SpellingChecker.check(expected: "un/une ami / copain", actual: "copain", language: .french), .exact, "Mixed slash must accept copain")
+        assertEqual(SpellingChecker.check(expected: "He has been waiting", actual: "He's been waiting", language: .english), .exact, "Present perfect 's must match has")
+        assertEqual(SpellingChecker.check(expected: "He's already here", actual: "He is already here", language: .english), .exact, "'s before already must match is")
+        assertEqual(SpellingChecker.check(expected: "He's already left", actual: "He has already left", language: .english), .exact, "'s before already must match has")
+        assertEqual(SpellingChecker.check(expected: "It's just fine", actual: "It is just fine", language: .english), .exact, "'s before just must match is")
+        assertEqual(SpellingChecker.check(expected: "I'd never go", actual: "I would never go", language: .english), .exact, "'d before never must match would")
+        assertEqual(SpellingChecker.check(expected: "I'd never been", actual: "I had never been", language: .english), .exact, "'d before never must match had")
+        assertEqual(SpellingChecker.check(expected: "You'd better go", actual: "You had better go", language: .english), .exact, "you'd better must match you had better")
+        assertTrue(!SpellingChecker.check(expected: "He is waiting", actual: "He has waiting", language: .english).isPass, "is must not equal has")
+        assertTrue(!SpellingChecker.check(expected: "I would go", actual: "I had go", language: .english).isPass, "would must not equal had")
+        assertTrue(!SpellingChecker.check(expected: "d'accord", actual: "accord", language: .french).isPass, "d'accord must not pass bare accord")
+        assertTrue(!SpellingChecker.check(expected: "du coup", actual: "coup", language: .french).isPass, "du coup must not pass bare coup")
+
+        // French gender detection
+        assertEqual(WordCard(term: "le croissant", translationUA: "круасан", language: .french).frenchGender, .masculine)
+        assertEqual(WordCard(term: "la maison", translationUA: "будинок", language: .french).frenchGender, .feminine)
+        assertEqual(WordCard(term: "l'eau (f)", translationUA: "вода", language: .french).frenchGender, .feminine)
+        assertTrue(WordCard(term: "au revoir", translationUA: "до побачення", language: .french).frenchGender == nil, "au revoir must not get gender badge")
+        assertTrue(WordCard(term: "un peu", translationUA: "трохи", language: .french).frenchGender == nil, "un peu must not get gender badge")
+        assertTrue(WordCard(term: "du coup", translationUA: "отже", language: .french).frenchGender == nil, "du coup must not get gender badge")
+        assertTrue(WordCard(term: "le faire", translationUA: "робити це", language: .french).frenchGender == nil, "le faire must not get gender badge")
+
+        // Bounded characterDiff for very large pasted inputs
+        let longDiff = SpellingChecker.characterDiff(expected: "bonjour", actual: String(repeating: "x", count: 5000))
+        assertEqual(longDiff.count, 7, "characterDiff must return expected length safely on huge input")
+
+        // 14c. Partial mobile settings patch must preserve Mac settings
+        let macDir = FileManager.default.temporaryDirectory.appendingPathComponent("slovo-settings-iso-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: macDir) }
+        let macStore = WordStore(directoryURL: macDir)
+        macStore.settings.defaultLanguage = .english
+        macStore.settings.flashcardDirection = .reverse
+        macStore.settings.hotKeyPreset = .optionA
+        let patchDate = Date().addingTimeInterval(10)
+        let partialJSON = #"{"cards":[],"deletedCards":[],"reviewLogs":[],"settings":{"dailyNewCardsLimit":7,"updatedAt":"\#(ISO8601DateFormatter().string(from: patchDate))"},"serverTimestamp":"\#(ISO8601DateFormatter().string(from: patchDate))"}"#
+        let partialPayload = try! SlovoJSON.makeDecoder().decode(SyncPayload.self, from: Data(partialJSON.utf8))
+        _ = macStore.mergeSyncPayload(partialPayload)
+        assertEqual(macStore.settings.dailyNewCardsLimit, 7, "Partial mobile patch must update dailyNewCardsLimit")
+        assertEqual(macStore.settings.defaultLanguage, .english, "Partial mobile patch must preserve defaultLanguage")
+        assertEqual(macStore.settings.flashcardDirection, .reverse, "Partial mobile patch must preserve flashcardDirection")
+        assertEqual(macStore.settings.hotKeyPreset, .optionA, "Partial mobile patch must preserve hotKeyPreset")
+
+        // Stale legacy full settings (updatedAt == nil) with newer serverTimestamp must NOT overwrite Mac settings
+        let laterDate = patchDate.addingTimeInterval(600)
+        let staleLegacyJSON = #"{"cards":[],"deletedCards":[],"reviewLogs":[],"settings":{"defaultLanguage":"fr","flashcardDirection":"direct","autoSpeakOnReveal":true,"showEnglishHintInTyping":true,"hotKeyPreset":"optionSpace","dailyNewCardsLimit":20},"serverTimestamp":"\#(ISO8601DateFormatter().string(from: laterDate))"}"#
+        let staleLegacyPayload = try! SlovoJSON.makeDecoder().decode(SyncPayload.self, from: Data(staleLegacyJSON.utf8))
+        _ = macStore.mergeSyncPayload(staleLegacyPayload)
+        assertEqual(macStore.settings.defaultLanguage, .english, "Legacy un-timestamped settings must not overwrite Mac defaultLanguage")
+        assertEqual(macStore.settings.flashcardDirection, .reverse, "Legacy un-timestamped settings must not overwrite Mac flashcardDirection")
+        assertEqual(macStore.settings.hotKeyPreset, .optionA, "Legacy un-timestamped settings must not overwrite Mac hotKeyPreset")
+        assertEqual(macStore.settings.dailyNewCardsLimit, 7, "Legacy un-timestamped settings must not overwrite Mac dailyNewCardsLimit")
+
+        // 14d. Forecast distributes queued new cards across days 0..6 & reset card does not consume quota
+        let fcNow = Date()
+        var fcCards: [WordCard] = []
+        for i in 0..<50 {
+            fcCards.append(WordCard(term: "new\(i)", translationUA: "нове\(i)", language: .english, dueDate: fcNow))
+        }
+        let fcDays = StudyAnalytics.forecast(cards: fcCards, days: 7, dailyNewLimit: 20, todayNewStudied: 0, now: fcNow)
+        assertEqual(fcDays[0].newQueuedCount, 20, "Forecast day 0 must queue 20")
+        assertEqual(fcDays[1].newQueuedCount, 20, "Forecast day 1 must queue 20")
+        assertEqual(fcDays[2].newQueuedCount, 10, "Forecast day 2 must queue 10")
+        assertEqual(fcDays[3].newQueuedCount, 0, "Forecast day 3 must queue 0")
+
+        let quotaDir = FileManager.default.temporaryDirectory.appendingPathComponent("slovo-quota-reset-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: quotaDir) }
+        let qStore = WordStore(directoryURL: quotaDir)
+        let qCard = qStore.addCard(term: "hello", translationUA: "привіт", language: .english)
+        qStore.gradeCard(id: qCard.id, grade: .good, mode: .flashcard)
+        assertEqual(qStore.todayNewCardsStudiedCount(), 1)
+        qStore.resetProgress(id: qCard.id)
+        assertEqual(qStore.todayNewCardsStudiedCount(), 0, "Reset card (reviewCount 0) must not consume new-card slot")
+
+        // 14e. Mobile JS regressions: Cram isolation/reset, untouched settings: null, cursor index 0 & comma-append pickAltIdx
+        let repoRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let mobileHTML = try! String(contentsOf: repoRoot.appendingPathComponent("mobile-web/index.html"), encoding: .utf8)
+        let sStart = mobileHTML.range(of: "<script>", options: .backwards)!
+        let sEnd = mobileHTML.range(of: "</script>", options: .backwards)!
+        let jsSource = String(mobileHTML[sStart.upperBound..<sEnd.lowerBound])
+        let rCtx = JSContext()!
+        var rErr: String?
+        rCtx.exceptionHandler = { _, exc in rErr = exc?.toString() }
+        rCtx.evaluateScript(#"""
+        var globalThis = this;
+        var __els = {};
+        function mkEl(id) {
+          return {
+            id: id, innerHTML: "", textContent: "", value: "", selectionStart: 0, selectionEnd: 0,
+            classList: { add: function(){}, remove: function(){}, toggle: function(){}, contains: function(){ return false; } },
+            style: {}, focus: function(){}, remove: function(){}, appendChild: function(){},
+            setSelectionRange: function(s, e){ this.selectionStart = s; this.selectionEnd = e; },
+            addEventListener: function(){}
+          };
+        }
+        globalThis.setTimeout = function() { return 0; };
+        globalThis.clearTimeout = function() {};
+        globalThis.window = globalThis;
+        globalThis.location = { href: "" };
+        globalThis.addEventListener = function() {};
+        globalThis.speechSynthesis = { cancel: function() {}, speak: function() {} };
+        var __lastBridgeUrl = "";
+        globalThis.document = {
+          documentElement: { appendChild: function(el){ if (el && el.src) __lastBridgeUrl = el.src; } },
+          createElement: function() { return mkEl("tmp"); },
+          getElementById: function(id) { if (!__els[id]) __els[id] = mkEl(id); return __els[id]; },
+          querySelectorAll: function() { return []; },
+          addEventListener: function() {},
+          hidden: false
+        };
+        globalThis.localStorage = { getItem: function(){ return null; }, setItem: function(){} };
+        var __now = new Date().toISOString();
+        window.__SLOVO_INITIAL_PAYLOAD__ = {
+          cards: [{
+            id: "C1", term: "le chat", translationUA: "кіт", language: "fr",
+            repetition: 3, intervalDays: 14, easeFactor: 2.5,
+            dueDate: new Date(Date.now() + 14 * 86400000).toISOString(),
+            reviewCount: 3, lapseCount: 0, createdAt: __now, updatedAt: __now
+          }, {
+            id: "C2", term: "la maison", translationUA: "будинок", language: "fr",
+            repetition: 0, intervalDays: 0, easeFactor: 2.5,
+            dueDate: __now, reviewCount: 0, lapseCount: 0, createdAt: __now, updatedAt: __now
+          }],
+          deletedCards: [], reviewLogs: [],
+          settings: { defaultLanguage: "en", flashcardDirection: "reverse", autoSpeakOnReveal: true, showEnglishHintInTyping: true, hotKeyPreset: "optionA", dailyNewCardsLimit: 20 },
+          serverTimestamp: __now
+        };
+        """#)
+        rCtx.evaluateScript(jsSource)
+        let rOut = rCtx.evaluateScript(#"""
+        (function() {
+          var errors = [];
+          // Untouched iOS export must send settings: null
+          var initialExport = JSON.parse(window.__exportPayloadJSON());
+          if (initialExport.settings !== null) {
+            errors.push("Untouched iOS export must keep settings: null");
+          }
+          // Cram mode must NOT mutate SM-2 or reviewLogs, and must reset studyCram = false when done
+          window.switchTab("study");
+          window.startCram();
+          window.gradeStudyCard("C2", 1); // re-queue
+          window.gradeStudyCard("C1", 3);
+          window.gradeStudyCard("C2", 3);
+          var afterCram = JSON.parse(window.__exportPayloadJSON());
+          var c1 = afterCram.cards.find(function(c) { return c.id === "C1"; });
+          if (c1.reviewCount !== 3 || c1.intervalDays !== 14) {
+            errors.push("Cram mode must not mutate card SM-2 fields");
+          }
+          if (afterCram.reviewLogs.length !== 0) {
+            errors.push("Cram mode must not add reviewLogs");
+          }
+          // After cram finishes, due card C2 must reappear in study tab
+          if (!document.getElementById("app").innerHTML.includes("la maison") && !document.getElementById("app").innerHTML.includes("будинок")) {
+            errors.push("Study queue must resume due cards after cram finishes");
+          }
+          // insertAccentIdx at cursor 0 must insert at index 0
+          window.switchTab("add");
+          window.setAddLang("fr");
+          var addInput = document.getElementById("addTerm");
+          addInput.value = "cole";
+          addInput.selectionStart = 0;
+          addInput.selectionEnd = 0;
+          window.onAddTermInput("cole");
+          window.insertAccentIdx(0); // é
+          if (addInput.value !== "école") {
+            errors.push("insertAccentIdx at index 0 expected 'école', got '" + addInput.value + "'");
+          }
+          // pickAltIdx must append via comma
+          window.onAddUAInput("дім");
+          window.triggerTranslateNow(false);
+          var idMatch = /id=(\d+)/.exec(__lastBridgeUrl);
+          if (idMatch) {
+            window.__onTranslateResult({ id: parseInt(idMatch[1], 10), ok: true, translationUA: "будинок", alternativesUA: ["оселя", "дім"] });
+            window.pickAltIdx(0);
+            window.pickAltIdx(1); // case-insensitive duplicate must not re-append
+            var altVal = document.getElementById("addUA").value;
+            if (altVal !== "дім, оселя") {
+              errors.push("pickAltIdx must comma-append unique alt, got '" + altVal + "'");
+            }
+          } else {
+            errors.push("Expected translate bridge URL with id");
+          }
+          // English ambiguous 's / 'd contractions in mobile spelling game
+          function verifyMobileSpelling(tag, term, typed, shouldPass) {
+            window.setTagFilter("");
+            window.setLangFilter("en");
+            window.switchTab("add");
+            window.setAddLang("en");
+            document.getElementById("addTerm").value = term;
+            document.getElementById("addUA").value = "тест " + tag;
+            document.getElementById("addCustomTag").value = tag;
+            window.saveNewCard();
+            window.setTagFilter(tag);
+            window.switchTab("games");
+            window.selectGame("spelling");
+            window.restartGame();
+            document.getElementById("spellInput").value = typed;
+            window.checkSpellAnswer();
+            var html = document.getElementById("app").innerHTML;
+            var passed = html.includes("Точний збіг") || html.includes("Майже");
+            if (passed !== shouldPass) {
+              errors.push("Mobile spelling '" + term + "' vs '" + typed + "' expected pass=" + shouldPass + ", got " + passed);
+            }
+          }
+          verifyMobileSpelling("ct1", "He's already here", "He is already here", true);
+          verifyMobileSpelling("ct2", "He's already left", "He has already left", true);
+          verifyMobileSpelling("ct3", "It's just fine", "It is just fine", true);
+          verifyMobileSpelling("ct4", "I'd never go", "I would never go", true);
+          verifyMobileSpelling("ct5", "I'd never been", "I had never been", true);
+          verifyMobileSpelling("ct6", "You'd better go", "You had better go", true);
+          verifyMobileSpelling("ct7", "He is waiting", "He has waiting", false);
+          verifyMobileSpelling("ct8", "I would go", "I had go", false);
+          window.setTagFilter("");
+          window.setLangFilter("all");
+          // Deleting all cards during active Cram session must reset studyCram = false
+          window.switchTab("study");
+          window.startCram();
+          var allIds = JSON.parse(window.__exportPayloadJSON()).cards.map(function(c) { return c.id; });
+          for (var di = 0; di < allIds.length; di++) {
+            window.deleteCardById(allIds[di]);
+          }
+          window.switchTab("add");
+          window.setAddLang("en");
+          document.getElementById("addTerm").value = "aftercram";
+          document.getElementById("addUA").value = "після краму";
+          window.saveNewCard();
+          window.switchTab("study");
+          var afterDelCramHTML = document.getElementById("app").innerHTML;
+          if (!afterDelCramHTML.includes("aftercram") && !afterDelCramHTML.includes("після краму")) {
+            errors.push("Deleting all cards during cram must reset studyCram so new cards appear");
+          }
+          // Searching 'e' across 250 matching cards must paginate to 200 items + showMoreDictItems button
+          for (var ki = 0; ki < 250; ki++) {
+            window.switchTab("add");
+            window.setAddLang("en");
+            document.getElementById("addTerm").value = "exampleword" + ki;
+            document.getElementById("addUA").value = "приклад" + ki;
+            window.saveNewCard();
+          }
+          window.switchTab("dict");
+          window.onSearchInput("e");
+          var searchWrapHTML = document.getElementById("dictItemsWrap").innerHTML;
+          var renderedCount = (searchWrapHTML.match(/class="dict-item"/g) || []).length;
+          if (renderedCount !== 200 || !searchWrapHTML.includes("showMoreDictItems")) {
+            errors.push("Search 'e' across 250+ cards must paginate at 200 with showMoreDictItems, got " + renderedCount);
+          }
+          return JSON.stringify(errors);
+        })();
+        """#)?.toString() ?? "[]"
+        assertTrue(rErr == nil, "Regression JS error: \(rErr ?? "")")
+        assertEqual(rOut, "[]", "Regression JS audit failed: \(rOut)")
+
+        print("✓ Critical audit regression tests passed")
+    }
+
     print("ALL TESTS PASSED")
 }
 
