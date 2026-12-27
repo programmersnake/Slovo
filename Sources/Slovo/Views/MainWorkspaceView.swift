@@ -13,26 +13,53 @@ struct MainWorkspaceView: View {
 
             Divider()
 
-            ZStack {
-                Color(nsColor: .windowBackgroundColor)
-
-                switch coordinator.selectedMainTab {
-                case .study:
-                    StudySessionView(
-                        store: store,
-                        speech: speech,
-                        coordinator: coordinator,
-                        isCompact: false
-                    )
-                case .games:
-                    GamesArcadeView(store: store, speech: speech)
-                case .dictionary:
-                    DictionaryListView(store: store, speech: speech)
-                case .stats:
-                    StatsDashboardView(store: store)
-                case .settings:
-                    SettingsView(store: store)
+            VStack(spacing: 0) {
+                if let loadError = store.lastLoadError {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(loadError)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                        Spacer()
+                        Button {
+                            store.dismissLoadError()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.14))
+                    Divider()
                 }
+
+                ZStack {
+                    Color(nsColor: .windowBackgroundColor)
+
+                    switch coordinator.selectedMainTab {
+                    case .study:
+                        StudySessionView(
+                            store: store,
+                            speech: speech,
+                            coordinator: coordinator,
+                            isCompact: false
+                        )
+                    case .games:
+                        GamesArcadeView(store: store, speech: speech)
+                    case .dictionary:
+                        DictionaryListView(store: store, speech: speech)
+                    case .stats:
+                        StatsDashboardView(store: store)
+                    case .settings:
+                        SettingsView(store: store)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

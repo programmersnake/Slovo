@@ -336,7 +336,24 @@ public final class SlovoStorageEngineTest {
                 if ("REMOTE_99".equals(((Map<String, Object>) item).get("id"))) tombstonedRemote = true;
             }
             assertTrue(tombstonedRemote, "Absorbed cross-UUID REMOTE_99 must be tombstoned");
-            System.out.println("✓ Security, depth cap, quarantine, smart dedup & absorbed UUID tombstone passed");
+
+            // Empty-normalized cards like "(m)" and "(f)" must not overwrite each other
+            String emptyNormJson = "{\"cards\":["
+                    + "{\"id\":\"E1\",\"term\":\"(m)\",\"translationUA\":\"чоловічий\",\"language\":\"fr\",\"createdAt\":\"" + now + "\",\"updatedAt\":\"" + now + "\"},"
+                    + "{\"id\":\"E2\",\"term\":\"(f)\",\"translationUA\":\"жіночий\",\"language\":\"fr\",\"createdAt\":\"" + now.minusSeconds(5) + "\",\"updatedAt\":\"" + now.minusSeconds(5) + "\"},"
+                    + "{\"id\":\"S1\",\"term\":\"ami\",\"translationUA\":\"друг\",\"language\":\"fr\",\"createdAt\":\"" + now + "\",\"updatedAt\":\"" + now + "\"},"
+                    + "{\"id\":\"S2\",\"term\":\"ami(e)\",\"translationUA\":\"друг/подруга\",\"language\":\"fr\",\"createdAt\":\"" + now.minusSeconds(2) + "\",\"updatedAt\":\"" + now.minusSeconds(2) + "\"}"
+                    + "]}";
+            assertTrue(engine.saveFromUiJson(emptyNormJson), "Empty-norm and ami(e) save must succeed");
+            Map<String, Object> loaded2 = (Map<String, Object>) SlovoJson.parse(engine.readDatabaseJson());
+            assertEqual(4, ((List<Object>) loaded2.get("cards")).size(), "(m)/(f) and ami/ami(e) must remain 4 distinct cards");
+
+            // MyMemory quota/warning filtering
+            assertTrue(SlovoStorageEngine.extractMyMemoryTranslation("{\"responseData\":{\"translatedText\":\"MYMEMORY WARNING: QUOTA\"},\"responseStatus\":429,\"quotaFinished\":true}") == null, "MyMemory 429 must be rejected");
+            assertTrue(SlovoStorageEngine.extractMyMemoryTranslation("{\"responseData\":{\"translatedText\":\"MYMEMORY WARNING: TEST\"},\"responseStatus\":200}") == null, "MyMemory warning text must be rejected");
+            assertEqual("привіт", SlovoStorageEngine.extractMyMemoryTranslation("{\"responseData\":{\"translatedText\":\"привіт\"},\"responseStatus\":200,\"quotaFinished\":false}"), "Valid MyMemory 200 must pass");
+
+            System.out.println("✓ Security, depth cap, quarantine, smart dedup, empty-norm, MyMemory guard & absorbed UUID tombstone passed");
         } finally {
             deleteRecursive(dir2);
         }

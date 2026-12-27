@@ -185,12 +185,7 @@ public enum StudyAnalytics {
             }
         }
 
-        let newQueuedToday: Int
-        if dailyNewLimit <= 0 {
-            newQueuedToday = newDueCount
-        } else {
-            newQueuedToday = min(newDueCount, max(0, dailyNewLimit - todayNewStudied))
-        }
+        var remainingNew = newDueCount
 
         var result: [ForecastDay] = []
         result.reserveCapacity(clampedDays)
@@ -206,13 +201,21 @@ public enum StudyAnalytics {
                 let weekdayIdx = (calendar.component(.weekday, from: dayDate) + 5) % 7
                 label = ukrainianShortWeekdays[weekdayIdx]
             }
+            let dayNew: Int
+            if offset == 0 {
+                dayNew = dailyNewLimit <= 0 ? remainingNew : min(remainingNew, max(0, dailyNewLimit - todayNewStudied))
+            } else {
+                dayNew = dailyNewLimit <= 0 ? 0 : min(remainingNew, dailyNewLimit)
+            }
+            remainingNew -= dayNew
+
             result.append(ForecastDay(
                 id: key,
                 dayOffset: offset,
                 date: dayDate,
                 shortLabel: label,
                 reviewCount: reviewBuckets[offset],
-                newQueuedCount: offset == 0 ? newQueuedToday : 0
+                newQueuedCount: dayNew
             ))
         }
         return result

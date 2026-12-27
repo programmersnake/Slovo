@@ -118,6 +118,7 @@ async function fetchGoogleTranslate(text, src, dst) {
     "&dt=t&dt=bd&q=" + encodeURIComponent(text);
   const req = new Request(url);
   req.timeoutInterval = 6;
+  req.headers = { "User-Agent": "Mozilla/5.0" };
   const root = await req.loadJSON();
   if (!Array.isArray(root)) return null;
 
@@ -158,11 +159,21 @@ async function fetchMyMemory(text, src, dst) {
     "&langpair=" + encodeURIComponent(src + "|" + dst);
   const req = new Request(url);
   req.timeoutInterval = 6;
+  req.headers = { "User-Agent": "Mozilla/5.0" };
   const data = await req.loadJSON();
-  const textOut = data && data.responseData && typeof data.responseData.translatedText === "string"
+  if (!data || typeof data !== "object") return null;
+  if (data.responseStatus !== undefined && Number(data.responseStatus) !== 200) return null;
+  if (data.quotaFinished === true) return null;
+  const textOut = data.responseData && typeof data.responseData.translatedText === "string"
     ? data.responseData.translatedText.trim()
     : "";
   if (!textOut) return null;
+  const upper = textOut.toUpperCase();
+  if (upper.startsWith("MYMEMORY WARNING") ||
+      upper.startsWith("INVALID LANGUAGE PAIR") ||
+      upper.includes("PLEASE SELECT TWO DISTINCT LANGUAGES")) {
+    return null;
+  }
   return { text: textOut, alternatives: [] };
 }
 
@@ -246,7 +257,7 @@ function normalizeComparableTerm(str) {
     .normalize("NFC")
     .replace(/[\u2019\u2018\u02bc`]/g, "'")
     .trim()
-    .replace(/\s*\([^)]*\)\s*$/, "")
+    .replace(/(?:\s+\([^)]*\)|^\([^)]*\)|\((?:m|f|masc|fem|fém|pl)\.?\))\s*$/i, "")
     .replace(/[.,!?;:"“”„«»…¡¿()\[\]\-–—]/g, " ")
     .split(/\s+/)
     .map(function(t) { return t.replace(/^'+|'+$/g, ""); })
@@ -401,14 +412,52 @@ function mergePayloadsLWW(diskRaw, uiRaw, fallbackSettings) {
     sortedDaily[dayKey] = daily[dayKey];
   });
 
+  const baseSettings = disk.settings || fallbackSettings || null;
+  let mergedSettings = baseSettings;
+  if (ui.settings && typeof ui.settings.dailyNewCardsLimit === "number" && ui.settings.dailyNewCardsLimit >= 0) {
+    const uiTs = Date.parse(ui.settings.updatedAt || "") || nowMs;
+    const diskTs = (disk.settings && Date.parse(disk.settings.updatedAt || "")) || 0;
+    if (uiTs >= diskTs) {
+      const limitVal = Math.floor(ui.settings.dailyNewCardsLimit);
+      const tsIso = new Date(uiTs).toISOString();
+      if (baseSettings && typeof baseSettings === "object") {
+        mergedSettings = Object.assign({}, baseSettings, {
+          dailyNewCardsLimit: limitVal,
+          updatedAt: tsIso
+        });
+      } else {
+        mergedSettings = { dailyNewCardsLimit: limitVal, updatedAt: tsIso };
+      }
+    }
+  }
+
   return {
     cards: mergedCards,
     deletedCards: pruned.records,
     reviewLogs: keptLogs,
     dailyReviewCounts: sortedDaily,
-    settings: ui.settings || disk.settings || fallbackSettings || null,
+    settings: mergedSettings,
     serverTimestamp: nowIso
   };
+}
+
+function quarantineCorruptIfUnique(fm, dirPath, rawBad) {
+  if (!rawBad || !rawBad.trim()) return;
+  try {
+    const existing = fm.listContents(dirPath);
+    for (let i = 0; i < existing.length; i++) {
+      const name = existing[i];
+      if (name.startsWith("words.corrupt_") && name.endsWith(".json")) {
+        try {
+          if (fm.readString(fm.joinPath(dirPath, name)) === rawBad) {
+            return;
+          }
+        } catch (cmpErr) {}
+      }
+    }
+    const corruptPath = fm.joinPath(dirPath, "words.corrupt_" + Math.floor(Date.now() / 1000) + ".json");
+    fm.writeString(corruptPath, rawBad);
+  } catch (qErr) {}
 }
 
 function buildHTML(initialPayload) {
@@ -454,75 +503,107 @@ async function main() {
         preservedSettings = initialPayload.settings || null;
       }
     } catch (e) {
-      const alert = new Alert();
-      alert.title = "Помилка читання words.json";
-      alert.message = String(e && e.message ? e.message : e);
-      alert.addAction("OK");
-      await alert.presentAlert();
-      return;
+      // Quarantine corrupt words.json and attempt recovery from newest daily backup
+      try {
+        quarantineCorruptIfUnique(fm, dirPath, fm.readString(filePath));
+      } catch (qErr) {}
+      let recovered = false;
+      try {
+        const backupsDir = fm.joinPath(dirPath, BACKUPS_FOLDER);
+        if (fm.fileExists(backupsDir)) {
+          const backups = fm.listContents(backupsDir)
+            .filter(function(name) { return BACKUP_FILE_RX.test(name); })
+            .sort()
+            .reverse();
+          for (let i = 0; i < backups.length; i++) {
+            const bkPath = fm.joinPath(backupsDir, backups[i]);
+            try { await fm.downloadFileFromiCloud(bkPath); } catch (dlErr) {}
+            try {
+              const bkRaw = fm.readString(bkPath);
+              if (!bkRaw || !bkRaw.trim()) continue;
+              const bkParsed = normalizePayload(JSON.parse(bkRaw));
+              initialPayload = bkParsed;
+              preservedSettings = bkParsed.settings || null;
+              fm.writeString(filePath, JSON.stringify(bkParsed, null, 2));
+              recovered = true;
+              break;
+            } catch (bkErr) {}
+          }
+        }
+      } catch (scanErr) {}
+      if (!recovered) {
+        const alert = new Alert();
+        alert.title = "Помилка читання words.json";
+        alert.message = String(e && e.message ? e.message : e);
+        alert.addAction("OK");
+        await alert.presentAlert();
+        return;
+      }
     }
   }
 
   const wv = new WebView();
   let isSaving = false;
   let saveQueued = false;
+  let activeSavePromise = null;
   let hadCardsOnDisk = initialPayload.cards.length > 0;
   let lastCheckedBackupName = "";
 
   async function saveFromWebView() {
     if (isSaving) {
       saveQueued = true;
-      return;
+      return activeSavePromise;
     }
     isSaving = true;
-    try {
-      const jsonStr = await wv.evaluateJavaScript("window.__exportPayloadJSON()");
-      if (jsonStr && typeof jsonStr === "string") {
-        const uiParsed = normalizePayload(JSON.parse(jsonStr));
-        let diskRaw = null;
-        if (fm.fileExists(filePath)) {
-          try {
-            const diskText = fm.readString(filePath);
-            if (diskText && diskText.trim()) {
-              diskRaw = JSON.parse(diskText);
+    activeSavePromise = (async function() {
+      try {
+        do {
+          saveQueued = false;
+          const jsonStr = await wv.evaluateJavaScript("window.__exportPayloadJSON()");
+          if (jsonStr && typeof jsonStr === "string") {
+            const uiParsed = normalizePayload(JSON.parse(jsonStr));
+            let diskRaw = null;
+            if (fm.fileExists(filePath)) {
+              try {
+                const diskText = fm.readString(filePath);
+                if (diskText && diskText.trim()) {
+                  diskRaw = JSON.parse(diskText);
+                }
+              } catch (readErr) {
+                try {
+                  quarantineCorruptIfUnique(fm, dirPath, fm.readString(filePath));
+                } catch (qErr) {}
+              }
             }
-          } catch (readErr) {
-            try {
-              const corruptPath = fm.joinPath(dirPath, "words.corrupt_" + Math.floor(Date.now() / 1000) + ".json");
-              const rawText = fm.readString(filePath);
-              if (rawText && rawText.trim()) fm.writeString(corruptPath, rawText);
-            } catch (qErr) {}
+            const merged = diskRaw
+              ? mergePayloadsLWW(diskRaw, uiParsed, preservedSettings)
+              : Object.assign({}, uiParsed, {
+                  settings: uiParsed.settings || preservedSettings || null,
+                  serverTimestamp: new Date().toISOString()
+                });
+            if (merged.settings) {
+              preservedSettings = merged.settings;
+            }
+            const todayBackupName = backupFilenameForDate(new Date());
+            if (hadCardsOnDisk && lastCheckedBackupName !== todayBackupName) {
+              rotateDailyBackupIfNeeded(fm, dirPath, filePath);
+              lastCheckedBackupName = todayBackupName;
+            }
+            fm.writeString(filePath, JSON.stringify(merged, null, 2));
+            if (merged.cards.length > 0) {
+              hadCardsOnDisk = true;
+            }
           }
-        }
-        const merged = diskRaw
-          ? mergePayloadsLWW(diskRaw, uiParsed, preservedSettings)
-          : Object.assign({}, uiParsed, {
-              settings: uiParsed.settings || preservedSettings || null,
-              serverTimestamp: new Date().toISOString()
-            });
-        if (merged.settings) {
-          preservedSettings = merged.settings;
-        }
-        const todayBackupName = backupFilenameForDate(new Date());
-        if (hadCardsOnDisk && lastCheckedBackupName !== todayBackupName) {
-          rotateDailyBackupIfNeeded(fm, dirPath, filePath);
-          lastCheckedBackupName = todayBackupName;
-        }
-        fm.writeString(filePath, JSON.stringify(merged, null, 2));
-        if (merged.cards.length > 0) {
-          hadCardsOnDisk = true;
-        }
+        } while (saveQueued);
+        await wv.evaluateJavaScript("window.__markSaved && window.__markSaved()");
+      } catch (e) {
+        console.error("Save failed: " + e);
+      } finally {
+        isSaving = false;
+        activeSavePromise = null;
       }
-      await wv.evaluateJavaScript("window.__markSaved && window.__markSaved()");
-    } catch (e) {
-      console.error("Save failed: " + e);
-    } finally {
-      isSaving = false;
-      if (saveQueued) {
-        saveQueued = false;
-        await saveFromWebView();
-      }
-    }
+    })();
+    await activeSavePromise;
   }
 
   async function handleTranslate(urlString) {
@@ -556,6 +637,9 @@ async function main() {
   const html = buildHTML(initialPayload);
   await wv.loadHTML(html);
   await wv.present(true);
+  if (activeSavePromise) {
+    await activeSavePromise;
+  }
   let dirty = false;
   try {
     dirty = Boolean(await wv.evaluateJavaScript("Boolean(window.__isSaveDirty && window.__isSaveDirty())"));

@@ -8,21 +8,29 @@ public enum SlovoJSON {
         return enc
     }
 
+    private static let isoLock = NSLock()
+    private static let standardISOFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let fractionalISOFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
     public static func makeDecoder() -> JSONDecoder {
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             let str = try container.decode(String.self)
 
-            let fractional = ISO8601DateFormatter()
-            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let date = fractional.date(from: str) {
-                return date
-            }
+            isoLock.lock()
+            let parsed = standardISOFormatter.date(from: str) ?? fractionalISOFormatter.date(from: str)
+            isoLock.unlock()
 
-            let standard = ISO8601DateFormatter()
-            standard.formatOptions = [.withInternetDateTime]
-            if let date = standard.date(from: str) {
+            if let date = parsed {
                 return date
             }
 
@@ -95,7 +103,7 @@ public enum StudyLanguage: String, Codable, CaseIterable, Identifiable, Sendable
 
     public var articlePrefixes: [String] {
         switch self {
-        case .french: return ["l'", "d'", "le ", "la ", "les ", "un ", "une ", "des ", "du "]
+        case .french: return ["l'", "le ", "la ", "les ", "un ", "une ", "des "]
         case .english: return []
         }
     }
@@ -146,16 +154,6 @@ public enum StudyLanguage: String, Codable, CaseIterable, Identifiable, Sendable
         "you're": "you are",
         "we're": "we are",
         "they're": "they are",
-        "he's": "he is",
-        "she's": "she is",
-        "it's": "it is",
-        "that's": "that is",
-        "there's": "there is",
-        "here's": "here is",
-        "what's": "what is",
-        "who's": "who is",
-        "where's": "where is",
-        "how's": "how is",
         "let's": "let us",
         "i'll": "i will",
         "you'll": "you will",
@@ -168,12 +166,6 @@ public enum StudyLanguage: String, Codable, CaseIterable, Identifiable, Sendable
         "you've": "you have",
         "we've": "we have",
         "they've": "they have",
-        "i'd": "i would",
-        "you'd": "you would",
-        "he'd": "he would",
-        "she'd": "she would",
-        "we'd": "we would",
-        "they'd": "they would",
         "don't": "do not",
         "doesn't": "does not",
         "didn't": "did not",
@@ -190,6 +182,16 @@ public enum StudyLanguage: String, Codable, CaseIterable, Identifiable, Sendable
         "mustn't": "must not"
     ]
 
+    private static let ambiguousSContractionStems: [String: String] = [
+        "he's": "he", "she's": "she", "it's": "it",
+        "that's": "that", "there's": "there", "here's": "here",
+        "what's": "what", "who's": "who", "where's": "where", "how's": "how"
+    ]
+    private static let ambiguousDContractionStems: [String: String] = [
+        "i'd": "i", "you'd": "you", "he'd": "he",
+        "she'd": "she", "it'd": "it", "we'd": "we", "they'd": "they"
+    ]
+
     public func expandContractions(_ normalized: String) -> String {
         switch self {
         case .french:
@@ -203,6 +205,40 @@ public enum StudyLanguage: String, Codable, CaseIterable, Identifiable, Sendable
                 }
                 .joined(separator: " ")
         }
+    }
+
+    public func areExpandedStringsEquivalent(_ lhs: String, _ rhs: String) -> Bool {
+        if lhs == rhs { return true }
+        guard self == .english else { return false }
+        let a = lhs.split(separator: " ").map(String.init)
+        let b = rhs.split(separator: " ").map(String.init)
+        var i = 0
+        var j = 0
+        while i < a.count && j < b.count {
+            if a[i] == b[j] {
+                i += 1
+                j += 1
+            } else if let stem = Self.ambiguousSContractionStems[a[i]],
+                      j + 1 < b.count, b[j] == stem, (b[j + 1] == "is" || b[j + 1] == "has") {
+                i += 1
+                j += 2
+            } else if let stem = Self.ambiguousSContractionStems[b[j]],
+                      i + 1 < a.count, a[i] == stem, (a[i + 1] == "is" || a[i + 1] == "has") {
+                i += 2
+                j += 1
+            } else if let stem = Self.ambiguousDContractionStems[a[i]],
+                      j + 1 < b.count, b[j] == stem, (b[j + 1] == "would" || b[j + 1] == "had") {
+                i += 1
+                j += 2
+            } else if let stem = Self.ambiguousDContractionStems[b[j]],
+                      i + 1 < a.count, a[i] == stem, (a[i + 1] == "would" || a[i + 1] == "had") {
+                i += 2
+                j += 1
+            } else {
+                return false
+            }
+        }
+        return i == a.count && j == b.count
     }
 }
 
@@ -429,6 +465,18 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var hotKeyPreset: HotKeyPreset
     /// Maximum number of brand-new (`reviewCount == 0`) cards surfaced per study day. `0` = unlimited.
     public var dailyNewCardsLimit: Int
+    public var updatedAt: Date?
+    public private(set) var isFullMacSettings: Bool = true
+
+    private enum CodingKeys: String, CodingKey {
+        case defaultLanguage
+        case flashcardDirection
+        case autoSpeakOnReveal
+        case showEnglishHintInTyping
+        case hotKeyPreset
+        case dailyNewCardsLimit
+        case updatedAt
+    }
 
     public init(
         defaultLanguage: StudyLanguage = .french,
@@ -436,7 +484,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         autoSpeakOnReveal: Bool = true,
         showEnglishHintInTyping: Bool = true,
         hotKeyPreset: HotKeyPreset = .optionSpace,
-        dailyNewCardsLimit: Int = 20
+        dailyNewCardsLimit: Int = 20,
+        updatedAt: Date? = nil
     ) {
         self.defaultLanguage = defaultLanguage
         self.flashcardDirection = flashcardDirection
@@ -444,6 +493,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.showEnglishHintInTyping = showEnglishHintInTyping
         self.hotKeyPreset = hotKeyPreset
         self.dailyNewCardsLimit = max(0, dailyNewCardsLimit)
+        self.updatedAt = updatedAt
+        self.isFullMacSettings = true
     }
 
     public init(from decoder: Decoder) throws {
@@ -454,6 +505,17 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.showEnglishHintInTyping = try container.decodeIfPresent(Bool.self, forKey: .showEnglishHintInTyping) ?? true
         self.hotKeyPreset = try container.decodeIfPresent(HotKeyPreset.self, forKey: .hotKeyPreset) ?? .optionSpace
         self.dailyNewCardsLimit = max(0, try container.decodeIfPresent(Int.self, forKey: .dailyNewCardsLimit) ?? 20)
+        self.updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt)
+        self.isFullMacSettings = container.contains(.defaultLanguage) && container.contains(.hotKeyPreset)
+    }
+
+    public static func == (lhs: AppSettings, rhs: AppSettings) -> Bool {
+        lhs.defaultLanguage == rhs.defaultLanguage &&
+        lhs.flashcardDirection == rhs.flashcardDirection &&
+        lhs.autoSpeakOnReveal == rhs.autoSpeakOnReveal &&
+        lhs.showEnglishHintInTyping == rhs.showEnglishHintInTyping &&
+        lhs.hotKeyPreset == rhs.hotKeyPreset &&
+        lhs.dailyNewCardsLimit == rhs.dailyNewCardsLimit
     }
 }
 
@@ -663,9 +725,20 @@ public struct WordCard: Identifiable, Codable, Equatable, Sendable {
         if mascMarkers.contains(where: { lower.contains($0) }) { return .masculine }
         if femMarkers.contains(where: { lower.contains($0) }) { return .feminine }
 
-        // Unambiguous leading articles
-        let mascPrefixes = ["le ", "un ", "du ", "au "]
-        let femPrefixes = ["la ", "une ", "de la ", "à la "]
+        // Skip common non-noun idioms and object-pronoun + infinitive phrases
+        let nonNounPrefixes = [
+            "un peu", "une fois", "la plupart", "le plus", "le moins", "le mieux",
+            "le même", "la même", "un autre", "une autre",
+            "le faire", "la faire", "le voir", "la voir", "le dire", "la dire",
+            "le prendre", "la prendre", "le mettre", "la mettre"
+        ]
+        if nonNounPrefixes.contains(where: { lower == $0 || lower.hasPrefix($0 + " ") }) {
+            return nil
+        }
+
+        // Unambiguous leading noun articles only (exclude preposition contractions du/au/de la/à la)
+        let mascPrefixes = ["le ", "un "]
+        let femPrefixes = ["la ", "une "]
         if mascPrefixes.contains(where: { lower.hasPrefix($0) }) { return .masculine }
         if femPrefixes.contains(where: { lower.hasPrefix($0) }) { return .feminine }
 

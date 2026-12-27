@@ -993,12 +993,13 @@ struct GamesArcadeView: View {
             if let responder = win.firstResponder, responder is NSTextView {
                 return event
             }
+            guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else {
+                return event
+            }
 
             if selectedGame == .choice, !choiceRoundFinished, let q = choiceQuestion {
-                if choicePickedIndex == nil,
-                   let ch = event.charactersIgnoringModifiers,
-                   let num = Int(ch), (1...4).contains(num) {
-                    pickChoiceOption(num - 1)
+                if choicePickedIndex == nil, let idx = choiceIndex(from: event) {
+                    pickChoiceOption(idx)
                     return nil
                 }
                 if let picked = choicePickedIndex, picked != q.correctIndex,
@@ -1028,5 +1029,19 @@ struct GamesArcadeView: View {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil
         }
+    }
+
+    private func choiceIndex(from event: NSEvent) -> Int? {
+        switch event.keyCode {
+        case 18, 83: return 0
+        case 19, 84: return 1
+        case 20, 85: return 2
+        case 21, 86: return 3
+        default: break
+        }
+        if let ch = event.charactersIgnoringModifiers, let num = Int(ch), (1...4).contains(num) {
+            return num - 1
+        }
+        return nil
     }
 }

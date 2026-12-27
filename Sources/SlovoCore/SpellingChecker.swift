@@ -16,7 +16,7 @@ public enum SpellingResult: Equatable, Sendable {
 
 public enum SpellingChecker {
     private static let apostropheSet = CharacterSet(charactersIn: "'")
-    private static let optionalPunctuationSet = CharacterSet(charactersIn: ".,!?;:\"“”„«»…¡¿()[]")
+    private static let optionalPunctuationSet = CharacterSet(charactersIn: ".,!?;:\"“”„«»…¡¿()[]-–—")
 
     public static func normalize(_ text: String) -> String {
         var result = text
@@ -27,8 +27,12 @@ public enum SpellingChecker {
             .replacingOccurrences(of: "`", with: "'")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Strip trailing parenthetical annotations like "(f)", "(m)", "(pl)"
-        if let range = result.range(of: #"\s*\([^)]*\)\s*$"#, options: .regularExpression) {
+        // Strip trailing parenthetical annotations like "maison (f)", "(m)", or "l'eau(f)"
+        // without stripping attached inflectional suffixes like "ami(e)" or "prêt(e)".
+        if let range = result.range(
+            of: #"(?:\s+\([^)]*\)|^\([^)]*\)|\((?:m|f|masc|fem|fém|pl)\.?\))\s*$"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) {
             result.removeSubrange(range)
         }
 
@@ -103,24 +107,37 @@ public enum SpellingChecker {
         return .incorrect(expected: expected)
     }
 
-    private static func expandSlashVariants(_ term: String) -> [String] {
-        var variants: [String] = [term]
-        guard term.contains("/") else { return variants }
+    private static let attachedOptionalSuffixRegex = try? NSRegularExpression(
+        pattern: #"([^\s()/]+)\(([^)\s/]{1,6})\)"#
+    )
+    private static let grammarMarkerOnlyRegex = try? NSRegularExpression(
+        pattern: #"^(?:m|f|masc|fem|fém|pl)\.?$"#,
+        options: [.caseInsensitive]
+    )
 
-        let hasSpacedSlash = term.range(of: #"\s+/\s*|\s*/\s+"#, options: .regularExpression) != nil
-        if hasSpacedSlash {
-            let parts = term
-                .split(separator: "/")
-                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-            for part in parts where !variants.contains(part) {
-                variants.append(part)
+    private static func expandAttachedSuffixes(_ text: String) -> String {
+        guard text.contains("("), let regex = attachedOptionalSuffixRegex else { return text }
+        let ns = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return text }
+        var out = text
+        for match in matches.reversed() {
+            let stem = ns.substring(with: match.range(at: 1))
+            let suffix = ns.substring(with: match.range(at: 2))
+            if let markerRx = grammarMarkerOnlyRegex,
+               markerRx.firstMatch(in: suffix, range: NSRange(location: 0, length: (suffix as NSString).length)) != nil {
+                continue
             }
-            return variants
+            if let swiftRange = Range(match.range, in: out) {
+                out.replaceSubrange(swiftRange, with: "\(stem)/\(stem)\(suffix)")
+            }
         }
+        return out
+    }
 
-        // Inline word-level alternatives (e.g. "il/elle a faim", "je suis prêt/prête")
-        let tokens = term.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    private static func expandInlineTokenSlashes(_ phrase: String) -> [String] {
+        guard phrase.contains("/") else { return [phrase] }
+        let tokens = phrase.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         var combos: [[String]] = [[]]
         for token in tokens {
             if token.contains("/") {
@@ -145,10 +162,23 @@ public enum SpellingChecker {
                 combos[i].append(token)
             }
         }
-        for combo in combos {
-            let phrase = combo.joined(separator: " ")
-            if !phrase.isEmpty && !variants.contains(phrase) {
-                variants.append(phrase)
+        return combos.map { $0.joined(separator: " ") }.filter { !$0.isEmpty }
+    }
+
+    private static func expandSlashVariants(_ term: String) -> [String] {
+        var variants: [String] = [term]
+        guard term.contains("/") || term.contains("(") else { return variants }
+
+        let expanded = expandAttachedSuffixes(term)
+        let spacedParts = expanded
+            .replacingOccurrences(of: #"\s+/\s*|\s*/\s+"#, with: "\u{0000}", options: .regularExpression)
+            .split(separator: "\u{0000}")
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        for part in spacedParts {
+            for candidate in expandInlineTokenSlashes(part) where !variants.contains(candidate) {
+                variants.append(candidate)
             }
         }
         return variants
@@ -166,7 +196,7 @@ public enum SpellingChecker {
         }
         let expExpanded = language.expandContractions(expNorm)
 
-        if expNorm == actualNorm || expExpanded == actualExpanded {
+        if expNorm == actualNorm || language.areExpandedStringsEquivalent(expExpanded, actualExpanded) {
             return .exact
         }
 
@@ -176,7 +206,7 @@ public enum SpellingChecker {
         let foldedExpExpanded = expExpanded.folding(options: .diacriticInsensitive, locale: locale)
         let foldedActExpanded = actualExpanded.folding(options: .diacriticInsensitive, locale: locale)
 
-        if foldedExp == foldedAct || foldedExpExpanded == foldedActExpanded {
+        if foldedExp == foldedAct || language.areExpandedStringsEquivalent(foldedExpExpanded, foldedActExpanded) {
             return .nearMatch(reason: "Майже! Зверни увагу на діакритичні знаки / наголоси", expected: expected)
         }
 
@@ -224,7 +254,9 @@ public enum SpellingChecker {
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
-        let actChars = Array(collapsedAct)
+        let rawActChars = Array(collapsedAct)
+        let actLimit = min(rawActChars.count, min(512, max(expChars.count * 2, 256)))
+        let actChars = Array(rawActChars.prefix(actLimit))
 
         let m = expChars.count
         let n = actChars.count
@@ -232,6 +264,13 @@ public enum SpellingChecker {
 
         let expKeys = expChars.map(comparableChar)
         let actKeys = actChars.map(comparableChar)
+
+        if m * n > 40_000 {
+            return expChars.enumerated().map { idx, ch in
+                let ok = (idx < actKeys.count && expKeys[idx] == actKeys[idx]) || isOptionalPunctuation(ch)
+                return (ch, ok)
+            }
+        }
 
         var dp = Array(repeating: Array(repeating: 0, count: n + 1), count: m + 1)
         if m > 0 && n > 0 {

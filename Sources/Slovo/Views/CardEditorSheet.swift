@@ -18,6 +18,8 @@ struct CardEditorSheet: View {
     @State private var customTagInput: String = ""
     @State private var language: StudyLanguage = .french
     @State private var isTranslating: Bool = false
+    @State private var translateTask: Task<Void, Never>?
+    @State private var translateError: String?
 
     private var duplicateCard: WordCard? {
         let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -45,6 +47,11 @@ struct CardEditorSheet: View {
                     horizontalPadding: 10,
                     verticalPadding: 5
                 )
+                .onChange(of: language) { _, _ in
+                    translateTask?.cancel()
+                    isTranslating = false
+                    translateError = nil
+                }
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -54,6 +61,11 @@ struct CardEditorSheet: View {
                 HStack {
                     TextField("Слово...", text: $term)
                         .textFieldStyle(.roundedBorder)
+                        .onChange(of: term) { _, _ in
+                            translateTask?.cancel()
+                            isTranslating = false
+                            translateError = nil
+                        }
                     Button {
                         speech.speak(term, language: language)
                     } label: {
@@ -62,7 +74,7 @@ struct CardEditorSheet: View {
                     .disabled(term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                     Button {
-                        Task { await autoTranslate() }
+                        startTranslate()
                     } label: {
                         if isTranslating {
                             ProgressView().controlSize(.small)
@@ -71,6 +83,11 @@ struct CardEditorSheet: View {
                         }
                     }
                     .disabled(term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isTranslating)
+                }
+                if let translateError {
+                    Text(translateError)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
                 }
                 if let existing = duplicateCard {
                     HStack(spacing: 6) {
@@ -166,21 +183,35 @@ struct CardEditorSheet: View {
                 language = store.settings.defaultLanguage
             }
         }
+        .onDisappear {
+            translateTask?.cancel()
+            translateTask = nil
+        }
     }
 
-    @MainActor
-    private func autoTranslate() async {
+    private func startTranslate() {
         let clean = term.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
+        translateTask?.cancel()
+        translateError = nil
         isTranslating = true
-        defer { isTranslating = false }
-
-        if let res = await TranslationService.translate(text: clean, source: language) {
-            translationUA = res.translationUA
-            alternatives = res.alternativesUA
-            didRefreshAlternatives = true
-            if language.supportsEnglishBridgeHint, let en = res.englishHint {
-                englishHint = en
+        let targetLang = language
+        translateTask = Task { @MainActor in
+            let res = await TranslationService.translate(text: clean, source: targetLang)
+            guard !Task.isCancelled else { return }
+            isTranslating = false
+            guard term.trimmingCharacters(in: .whitespacesAndNewlines) == clean, language == targetLang else {
+                return
+            }
+            if let res {
+                translationUA = res.translationUA
+                alternatives = res.alternativesUA
+                didRefreshAlternatives = true
+                if targetLang.supportsEnglishBridgeHint, let en = res.englishHint {
+                    englishHint = en
+                }
+            } else {
+                translateError = "Не вдалося перекласти"
             }
         }
     }

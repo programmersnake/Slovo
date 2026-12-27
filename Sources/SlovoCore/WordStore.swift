@@ -14,10 +14,16 @@ public final class WordStore: ObservableObject {
     @Published public private(set) var sessionExtraNewCards: Int = 0
     @Published public var settings: AppSettings {
         didSet {
-            if !isLoading {
-                saveDatabase()
-            }
+            guard !isLoading, settings != oldValue else { return }
+            isLoading = true
+            settings.updatedAt = Date()
+            isLoading = false
+            saveDatabase()
         }
+    }
+
+    public func dismissLoadError() {
+        lastLoadError = nil
     }
 
     private static let customDirDefaultsKey = "SlovoCustomStorageDirectory"
@@ -244,6 +250,8 @@ public final class WordStore: ObservableObject {
         let rawLines = raw.components(separatedBy: .newlines)
         var addedCount = 0
         var remainingLines: [String] = []
+        var batchCards: [WordCard] = []
+        var seenBatchKeys = Set<String>()
 
         for line in rawLines {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -251,25 +259,61 @@ public final class WordStore: ObservableObject {
 
             if trimmed.contains("\t") || trimmed.contains(";") {
                 let parsed = TSVCodec.importSeparatedText(trimmed, defaultLanguage: settings.defaultLanguage)
-                if !parsed.isEmpty {
-                    addedCount += importCards(parsed)
+                for card in parsed {
+                    let key = Self.termKey(term: card.term, language: card.language)
+                    if !key.isEmpty && !seenBatchKeys.contains(key) {
+                        seenBatchKeys.insert(key)
+                        batchCards.append(card)
+                    } else if key.isEmpty {
+                        batchCards.append(card)
+                    }
                 }
             } else {
                 let lang = LanguageDetector.detect(trimmed, fallback: settings.defaultLanguage)
-                if findExisting(term: trimmed, language: lang) != nil {
+                let key = Self.termKey(term: trimmed, language: lang)
+                if findExisting(term: trimmed, language: lang) != nil || (!key.isEmpty && seenBatchKeys.contains(key)) {
                     continue
                 }
                 if let translated = await TranslationService.translate(text: trimmed, source: lang) {
-                    addCard(
+                    if !key.isEmpty { seenBatchKeys.insert(key) }
+                    let now = Date()
+                    batchCards.append(WordCard(
                         term: trimmed,
                         translationUA: translated.translationUA,
                         englishHint: lang.supportsEnglishBridgeHint ? translated.englishHint : nil,
                         alternatives: translated.alternativesUA,
-                        language: lang
-                    )
-                    addedCount += 1
+                        language: lang,
+                        dueDate: now,
+                        createdAt: now,
+                        updatedAt: now
+                    ))
                 } else {
                     remainingLines.append(trimmed)
+                }
+            }
+        }
+
+        if !batchCards.isEmpty {
+            addedCount = importCards(batchCards)
+        }
+
+        // Preserve any lines appended to inbox.txt while async translations were running
+        if let latestRaw = try? String(contentsOf: inboxURL, encoding: .utf8), latestRaw != raw {
+            if latestRaw.hasPrefix(raw) {
+                let tail = String(latestRaw.dropFirst(raw.count))
+                for line in tail.components(separatedBy: .newlines) {
+                    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        remainingLines.append(trimmed)
+                    }
+                }
+            } else {
+                let originalSet = Set(rawLines.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+                for line in latestRaw.components(separatedBy: .newlines) {
+                    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty && !originalSet.contains(trimmed) {
+                        remainingLines.append(trimmed)
+                    }
                 }
             }
         }
@@ -562,11 +606,30 @@ public final class WordStore: ObservableObject {
         self.dailyReviewCounts = mergedDaily
         compactHistory(now: now)
 
-        // Only update settings if payload explicitly carries them (never overwrite from mobile sync)
+        // Only update settings if payload explicitly carries them (never overwrite from stale mobile sync)
         if let incomingSettings = incoming.settings {
-            isLoading = true
-            self.settings = incomingSettings
-            isLoading = false
+            let localTs = self.settings.updatedAt ?? .distantPast
+            let incomingTs: Date
+            if let explicitTs = incomingSettings.updatedAt {
+                incomingTs = explicitTs
+            } else if self.settings.updatedAt == nil {
+                incomingTs = incoming.serverTimestamp
+            } else {
+                incomingTs = .distantPast
+            }
+            if incomingTs >= localTs {
+                isLoading = true
+                if incomingSettings.isFullMacSettings {
+                    var next = incomingSettings
+                    next.updatedAt = incomingSettings.updatedAt
+                    self.settings = next
+                } else {
+                    // Partial mobile patch (e.g., iOS dailyNewCardsLimit) must never reset Mac fields
+                    self.settings.dailyNewCardsLimit = max(0, incomingSettings.dailyNewCardsLimit)
+                    self.settings.updatedAt = incomingSettings.updatedAt ?? incomingTs
+                }
+                isLoading = false
+            }
         }
 
         if persistAfter {
@@ -869,7 +932,7 @@ public final class WordStore: ObservableObject {
         guard !todayCountsByCard.isEmpty else { return 0 }
         var studiedNew = 0
         for card in cards {
-            if let todayCount = todayCountsByCard[card.id], todayCount > 0, card.reviewCount <= todayCount {
+            if let todayCount = todayCountsByCard[card.id], todayCount > 0, card.reviewCount > 0, card.reviewCount <= todayCount {
                 studiedNew += 1
             }
         }
